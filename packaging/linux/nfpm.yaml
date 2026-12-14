@@ -1,0 +1,27 @@
+# nfpm config for the Linux bundles (https://nfpm.goreleaser.com).
+# Build the app first:  flutter build linux --release
+# Then:                  nfpm package -f packaging/linux/nfpm.yaml -p deb
+#                        nfpm package -f packaging/linux/nfpm.yaml -p rpm
+name: amethystecos
+arch: amd64
+platform: linux
+version: 0.1.0
+section: net
+priority: optional
+maintainer: AmethystEcos <hello@amethystecos.local>
+description: |
+  Grow a local ecosystem from the devices on your Wi-Fi.
+  AmethystEcos discovers Windows, Linux and Android shards on one network.
+vendor: AmethystEcos
+homepage: https://github.com/amethystecos/amethystecos
+license: MIT
+contents:
+  - src: build/linux/x64/release/bundle/
+    dst: /opt/amethystecos
+  - src: packaging/linux/amethystecos.desktop
+    dst: /usr/share/applications/amethystecos.desktop
+  - src: packaging/linux/amethystecos.png
+    dst: /usr/share/icons/hicolor/512x512/apps/amethystecos.png
+  - src: /opt/amethystecos/amethystecos
+    dst: /usr/bin/amethystecos
+    type: symlink

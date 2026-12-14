@@ -1,0 +1,405 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/constants/app_info.dart';
+import '../../../core/theme/app_colors.dart';
+import '../../../shared/widgets/amethyst_backdrop.dart';
+import '../../../shared/widgets/branding/amethyst_shard.dart';
+import '../../../shared/widgets/glass_panel.dart';
+import '../../../state/ecosystem_controller.dart';
+import '../../dashboard/presentation/dashboard_page.dart';
+import '../../devices/presentation/devices_page.dart';
+import '../../ecosystem/presentation/ecosystem_map_page.dart';
+import '../../settings/presentation/settings_page.dart';
+
+/// Navigation destination of the shell.
+class ShellDestination {
+  const ShellDestination(this.label, this.icon, this.selectedIcon);
+
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+}
+
+const List<ShellDestination> shellDestinations = [
+  ShellDestination('Overview', Icons.auto_awesome_mosaic_outlined, Icons.auto_awesome_mosaic_rounded),
+  ShellDestination('Devices', Icons.devices_other_outlined, Icons.devices_other_rounded),
+  ShellDestination('Ecosystem', Icons.hub_outlined, Icons.hub_rounded),
+  ShellDestination('Settings', Icons.tune_outlined, Icons.tune_rounded),
+];
+
+/// Responsive frame: a glass side rail on desktop, a glass bottom bar on
+/// phones. Pages are swapped with a fade and slide.
+class AppShell extends StatefulWidget {
+  const AppShell({super.key});
+
+  @override
+  State<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends State<AppShell> {
+  int _index = 0;
+
+  void _select(int index) {
+    if (index == _index) return;
+    setState(() => _index = index);
+  }
+
+  Widget _pageFor(int index) {
+    return switch (index) {
+      0 => DashboardPage(
+        onOpenDevices: () => _select(1),
+        onOpenEcosystem: () => _select(2),
+      ),
+      1 => const DevicesPage(),
+      2 => const EcosystemMapPage(),
+      _ => const SettingsPage(),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final EcosystemController controller = EcosystemScope.of(context);
+    final bool wide = MediaQuery.sizeOf(context).width >= 900;
+
+    return AmethystBackdrop(
+      animate: controller.motionEnabled,
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Row(
+            children: [
+              if (wide) _SideRail(index: _index, onSelect: _select),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 420),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) {
+                    final Animation<Offset> slide = Tween<Offset>(
+                      begin: const Offset(0, 0.025),
+                      end: Offset.zero,
+                    ).animate(animation);
+                    return FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(position: slide, child: child),
+                    );
+                  },
+                  child: KeyedSubtree(
+                    key: ValueKey<int>(_index),
+                    child: _pageFor(_index),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        bottomNavigationBar: wide
+            ? null
+            : _BottomBar(index: _index, onSelect: _select),
+      ),
+    );
+  }
+}
+
+class _SideRail extends StatelessWidget {
+  const _SideRail({required this.index, required this.onSelect});
+
+  final int index;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final EcosystemController controller = EcosystemScope.of(context);
+    final TextTheme text = Theme.of(context).textTheme;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 18, 0, 18),
+      child: SizedBox(
+        width: 236,
+        child: GlassPanel(
+          padding: const EdgeInsets.fromLTRB(14, 22, 14, 18),
+          borderRadius: 28,
+          tint: AmethystColors.surface,
+          blur: 24,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  children: [
+                    const AmethystShard(size: 36),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        AppInfo.name,
+                        style: text.titleMedium?.copyWith(
+                          fontSize: 17,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 30),
+              for (int i = 0; i < shellDestinations.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: _RailItem(
+                    destination: shellDestinations[i],
+                    selected: index == i,
+                    onTap: () => onSelect(i),
+                  ),
+                ),
+              const Spacer(),
+              _NetworkMiniCard(
+                online: controller.onlineCount,
+                total: controller.devices.length,
+              ),
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(
+                  'v${AppInfo.version} · ${AppInfo.build}',
+                  style: text.bodySmall?.copyWith(fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RailItem extends StatefulWidget {
+  const _RailItem({
+    required this.destination,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final ShellDestination destination;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_RailItem> createState() => _RailItemState();
+}
+
+class _RailItemState extends State<_RailItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool active = widget.selected;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            color: active
+                ? AmethystColors.amethyst.withValues(alpha: 0.16)
+                : _hovered
+                ? Colors.white.withValues(alpha: 0.05)
+                : Colors.transparent,
+            border: Border.all(
+              color: active
+                  ? AmethystColors.amethyst.withValues(alpha: 0.32)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                active ? widget.destination.selectedIcon : widget.destination.icon,
+                size: 20,
+                color: active
+                    ? AmethystColors.amethystLight
+                    : AmethystColors.textSecondary,
+              ),
+              const SizedBox(width: 12),
+              Text(
+                widget.destination.label,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active
+                      ? AmethystColors.textPrimary
+                      : AmethystColors.textSecondary,
+                ),
+              ),
+              const Spacer(),
+              AnimatedOpacity(
+                duration: const Duration(milliseconds: 200),
+                opacity: active ? 1 : 0,
+                child: Container(
+                  width: 4,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    color: AmethystColors.amethyst,
+                    borderRadius: BorderRadius.circular(99),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AmethystColors.amethyst.withValues(alpha: 0.8),
+                        blurRadius: 8,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NetworkMiniCard extends StatelessWidget {
+  const _NetworkMiniCard({required this.online, required this.total});
+
+  final int online;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            AmethystColors.amethyst.withValues(alpha: 0.18),
+            AmethystColors.bloom.withValues(alpha: 0.06),
+          ],
+        ),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.wifi_tethering_rounded, size: 18, color: AmethystColors.amethystLight),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Amethyst-Mesh',
+                  style: text.bodySmall?.copyWith(
+                    fontSize: 12,
+                    color: AmethystColors.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  '$online of $total shards online',
+                  style: text.bodySmall?.copyWith(fontSize: 10.5),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BottomBar extends StatelessWidget {
+  const _BottomBar({required this.index, required this.onSelect});
+
+  final int index;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: AmethystColors.surface.withValues(alpha: 0.92),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      child: SafeArea(
+        top: false,
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            for (int i = 0; i < shellDestinations.length; i++)
+              _BottomItem(
+                destination: shellDestinations[i],
+                selected: index == i,
+                onTap: () => onSelect(i),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BottomItem extends StatelessWidget {
+  const _BottomItem({
+    required this.destination,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final ShellDestination destination;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: selected
+                    ? AmethystColors.amethyst.withValues(alpha: 0.18)
+                    : Colors.transparent,
+              ),
+              child: Icon(
+                selected ? destination.selectedIcon : destination.icon,
+                size: 21,
+                color: selected
+                    ? AmethystColors.amethystLight
+                    : AmethystColors.textMuted,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              destination.label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected
+                    ? AmethystColors.textPrimary
+                    : AmethystColors.textMuted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

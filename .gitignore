@@ -1,0 +1,87 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# VS Code - share launch configs and tasks, ignore personal files
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/extensions.json
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+/pubspec.lock.orig
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Android/Gradle
+android/.gradle/
+android/local.properties
+android/key.properties
+*.jks
+*.keystore
+
+# Flutter platform ephemeral folders
+windows/flutter/ephemeral/
+linux/flutter/ephemeral/
+macos/Flutter/ephemeral/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+
+# Packaged output
+/dist/
+*.deb
+*.rpm
+*.AppImage
+*.apk
+*.aab
+*.AppImage.zsync
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+
+# Widget preview related
+.widget_preview/
+
+# OS clutter
+Thumbs.db
+desktop.ini

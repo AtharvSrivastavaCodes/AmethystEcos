@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=AmethystEcos
+GenericName=Local Device Ecosystem
+Comment=Grow a local ecosystem from the devices on your Wi-Fi
+Exec=amethystecos
+Icon=amethystecos
+Terminal=false
+Categories=Network;Utility;
+Keywords=network;devices;lan;wifi;mesh;
+StartupWMClass=io.amethystecos.AmethystEcos
