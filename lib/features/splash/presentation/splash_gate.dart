@@ -3,14 +3,19 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/widgets/amethyst_backdrop.dart';
+import '../../../state/ecosystem_controller.dart';
 import '../../shell/presentation/app_shell.dart';
 import 'splash_screen.dart';
 
-/// Shows the splash, then fades into the app shell.
+/// Shows the splash while the identity, storage and network come up, then
+/// fades into the app shell.
 class SplashGate extends StatefulWidget {
-  const SplashGate({super.key, this.duration = const Duration(milliseconds: 1700)});
+  const SplashGate({
+    super.key,
+    this.minimumDuration = const Duration(milliseconds: 1400),
+  });
 
-  final Duration duration;
+  final Duration minimumDuration;
 
   @override
   State<SplashGate> createState() => _SplashGateState();
@@ -18,13 +23,13 @@ class SplashGate extends StatefulWidget {
 
 class _SplashGateState extends State<SplashGate> {
   Timer? _timer;
-  bool _ready = false;
+  bool _minimumElapsed = false;
 
   @override
   void initState() {
     super.initState();
-    _timer = Timer(widget.duration, () {
-      if (mounted) setState(() => _ready = true);
+    _timer = Timer(widget.minimumDuration, () {
+      if (mounted) setState(() => _minimumElapsed = true);
     });
   }
 
@@ -36,12 +41,16 @@ class _SplashGateState extends State<SplashGate> {
 
   @override
   Widget build(BuildContext context) {
+    final EcosystemController controller = EcosystemScope.of(context);
+    final bool ready = _minimumElapsed && controller.ready;
+
     return AmethystBackdrop(
+      animate: controller.motionEnabled,
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 600),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
-        child: _ready
+        child: ready
             ? const AppShell(key: ValueKey('shell'))
             : const SplashScreen(key: ValueKey('splash')),
       ),

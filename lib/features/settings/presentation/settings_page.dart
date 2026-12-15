@@ -10,7 +10,7 @@ import '../../../shared/widgets/section_header.dart';
 import '../../../shared/widgets/status_chip.dart';
 import '../../../state/ecosystem_controller.dart';
 
-/// App preferences, ecosystem details and build information.
+/// App preferences, local identity and build information.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
 
@@ -18,13 +18,17 @@ class SettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
+    final String deviceId = controller.deviceId;
+    final String shortId = deviceId.length <= 12
+        ? deviceId
+        : '${deviceId.substring(0, 8)}…${deviceId.substring(deviceId.length - 4)}';
 
     return PageLayout(
       maxWidth: 900,
       header: const SectionHeader(
         eyebrow: 'Preferences',
         title: 'Settings',
-        subtitle: 'Tune how the ecosystem scans, animates and shares.',
+        subtitle: 'How this device appears to others and how the app behaves.',
       ),
       children: [
         GlassPanel(
@@ -34,8 +38,8 @@ class SettingsPage extends StatelessWidget {
             children: [
               _SettingsToggle(
                 icon: Icons.radar_rounded,
-                title: 'Auto-scan on launch',
-                subtitle: 'Look for new shards every time the app opens.',
+                title: 'Scan on open',
+                subtitle: 'Look for nearby devices when the Devices tab is shown.',
                 value: controller.autoScan,
                 onChanged: controller.setAutoScan,
               ),
@@ -50,8 +54,8 @@ class SettingsPage extends StatelessWidget {
               const Divider(),
               _SettingsToggle(
                 icon: Icons.notifications_active_outlined,
-                title: 'Device notifications',
-                subtitle: 'Tell me when a shard joins or leaves the mesh.',
+                title: 'Notifications',
+                subtitle: 'Let the app surface new invitations and joined devices.',
                 value: controller.notificationsEnabled,
                 onChanged: controller.setNotificationsEnabled,
               ),
@@ -67,34 +71,48 @@ class SettingsPage extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.hub_rounded, size: 17, color: AmethystColors.amethystLight),
+                  const Icon(
+                    Icons.fingerprint_rounded,
+                    size: 17,
+                    color: AmethystColors.amethystLight,
+                  ),
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      'Ecosystem',
+                      'This device',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: text.titleMedium,
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Flexible(
-                    child: StatusChip(
-                      label: '${controller.devices.length} devices',
-                      color: AmethystColors.amethystLight,
-                      icon: Icons.diamond_outlined,
-                    ),
+                  StatusChip(
+                    label: controller.isScanning ? 'Discovering' : 'Ready',
+                    color: controller.isScanning
+                        ? AmethystColors.glint
+                        : AmethystColors.success,
+                    pulse: controller.isScanning,
                   ),
                 ],
               ),
               const SizedBox(height: 18),
-              _InfoRow(label: 'Name', value: controller.ecosystem.name),
-              _InfoRow(label: 'Network', value: controller.ecosystem.networkName),
-              _InfoRow(label: 'Subnet', value: controller.ecosystem.subnet),
-              _InfoRow(label: 'Passphrase', value: controller.ecosystem.passphrase),
+              _InfoRow(label: 'Name', value: controller.deviceName),
+              _InfoRow(label: 'Platform', value: controller.devicePlatform.label),
               _InfoRow(
-                label: 'Host',
-                value: '${controller.host?.name ?? '—'} (${currentPlatform().label})',
+                label: 'System',
+                value: controller.identity?.osVersion ?? 'Unknown',
+              ),
+              _InfoRow(label: 'Identity', value: shortId),
+              _InfoRow(
+                label: 'Listening port',
+                value: controller.listenPort?.toString() ?? 'Not listening',
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Your Ed25519 identity is created once and stored on this device. '
+                'Only its public half is shared over the local network; it is '
+                'never uploaded anywhere. Changing networks does not change it.',
+                style: text.bodySmall?.copyWith(fontSize: 11.5),
               ),
             ],
           ),
@@ -125,12 +143,17 @@ class SettingsPage extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 18),
-              _InfoRow(label: 'Version', value: '${AppInfo.version} (build ${AppInfo.build})'),
+              _InfoRow(
+                label: 'Version',
+                value: '${AppInfo.version} (build ${AppInfo.build})',
+              ),
               _InfoRow(label: 'Running on', value: currentPlatform().label),
               _InfoRow(label: 'Packages', value: distributionTargets),
               const SizedBox(height: 6),
               Text(
-                'Built with Flutter · dark glass design',
+                'Local first: ecosystems, invitations and Amethyst Table history '
+                'live on this device. No account, no cloud.',
+                textAlign: TextAlign.center,
                 style: text.bodySmall?.copyWith(fontSize: 11),
               ),
             ],

@@ -62,13 +62,18 @@ class _GlowButtonState extends State<GlowButton> {
                 : AmethystColors.amethystLight,
           ),
         if (widget.busy || widget.icon != null) const SizedBox(width: 10),
-        Text(
-          widget.label,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.1,
-            color: primary ? const Color(0xFF1A0B33) : AmethystColors.amethystLight,
+        Flexible(
+          child: Text(
+            widget.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.1,
+              color: primary ? const Color(0xFF1A0B33) : AmethystColors.amethystLight,
+            ),
           ),
         ),
       ],

@@ -1,0 +1,478 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import '../../core/platform/app_platform.dart';
+import '../identity/local_identity.dart';
+import '../models/ecosystem_device.dart';
+import 'lan_discovery.dart';
+import 'peer_channel.dart';
+import 'protocol.dart';
+
+/// Events produced by the local mesh, independent of Flutter widgets.
+sealed class MeshEvent {
+  const MeshEvent();
+}
+
+final class MeshPeerSeen extends MeshEvent {
+  const MeshPeerSeen(this.peer);
+  final DiscoveredPeer peer;
+}
+
+final class MeshPeerLost extends MeshEvent {
+  const MeshPeerLost(this.deviceId);
+  final String deviceId;
+}
+
+final class MeshPeerConnected extends MeshEvent {
+  const MeshPeerConnected(this.device);
+  final EcosystemDevice device;
+}
+
+final class MeshPeerDisconnected extends MeshEvent {
+  const MeshPeerDisconnected(this.deviceId);
+  final String deviceId;
+}
+
+final class MeshFrame extends MeshEvent {
+  const MeshFrame(this.deviceId, this.frame);
+  final String deviceId;
+  final IncomingFrame frame;
+}
+
+final class MeshScanChanged extends MeshEvent {
+  const MeshScanChanged(this.scanning);
+  final bool scanning;
+}
+
+final class MeshNotice extends MeshEvent {
+  const MeshNotice(this.message);
+  final String message;
+}
+
+class _PeerSession {
+  _PeerSession({required this.channel, required this.device});
+
+  final PeerChannel channel;
+  final EcosystemDevice device;
+}
+
+/// UDP discovery plus authenticated TCP connections to the devices on the
+/// same network.
+///
+/// Only the device with the lexicographically smaller ID dials, which keeps
+/// two devices from opening duplicate connections to each other. Every frame
+/// after the handshake is signed and replayed frames are rejected.
+class LanMesh {
+  LanMesh({
+    required this.identity,
+    this.discoveryPort = Wire.discoveryPort,
+    this.extraDiscoveryPorts = const [],
+    this.bindAddress,
+    this.discoveryEnabled = true,
+    this.discoveryInterval = const Duration(seconds: Wire.discoveryIntervalSeconds),
+  });
+
+  final LocalIdentity identity;
+  final int discoveryPort;
+  final List<int> extraDiscoveryPorts;
+  final InternetAddress? bindAddress;
+  final bool discoveryEnabled;
+  final Duration discoveryInterval;
+
+  final StreamController<MeshEvent> _events =
+      StreamController<MeshEvent>.broadcast();
+  final Map<String, DiscoveredPeer> _peers = {};
+  final Map<String, _PeerSession> _sessions = {};
+  final Map<String, DateTime> _dialAttempts = {};
+  final FrameReplayGuard _guard = FrameReplayGuard();
+
+  ServerSocket? _server;
+  LanDiscovery? _discovery;
+  Timer? _presenceTimer;
+  Timer? _scanTimer;
+  bool _running = false;
+  bool _scanning = false;
+
+  Stream<MeshEvent> get events => _events.stream;
+  int? get port => _server?.port;
+  bool get isRunning => _running;
+  bool get isScanning => _scanning;
+  Iterable<String> get connectedDeviceIds => _sessions.keys;
+  bool isConnected(String deviceId) => _sessions.containsKey(deviceId);
+
+  List<EcosystemDevice> get discoveredDevices {
+    final List<EcosystemDevice> devices = [
+      for (final DiscoveredPeer peer in _peers.values) peer.toDevice(),
+    ]..sort((EcosystemDevice a, EcosystemDevice b) => a.name.compareTo(b.name));
+    return devices;
+  }
+
+  Future<void> start() async {
+    if (_running) return;
+    _server = await ServerSocket.bind(
+      bindAddress ?? InternetAddress.anyIPv4,
+      0,
+      shared: false,
+    );
+    _server!.listen(_accept, onError: (Object error) {
+      _events.add(MeshNotice('Connection listener error: $error'));
+    });
+    _running = true;
+
+    if (discoveryEnabled) {
+      await _startDiscovery();
+    }
+
+    _presenceTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _expirePeers(),
+    );
+    scan();
+  }
+
+  Future<void> _startDiscovery() async {
+    final int? tcpPort = _server?.port;
+    if (tcpPort == null) return;
+    final LanDiscovery discovery = LanDiscovery(
+      identity: identity,
+      tcpPort: tcpPort,
+      port: discoveryPort,
+      bindAddress: bindAddress,
+      extraTargets: extraDiscoveryPorts,
+      interval: discoveryInterval,
+    );
+    _discovery = discovery;
+    discovery.beacons.listen(_onBeacon);
+    discovery.errors.listen((String message) {
+      _events.add(MeshNotice(message));
+    });
+    await discovery.start();
+  }
+
+  /// Stops discovery while the app is in the background; open connections and
+  /// the listener stay alive so a visible conversation keeps working.
+  Future<void> setActive(bool active) async {
+    if (!_running) return;
+    if (active) {
+      if (discoveryEnabled && (_discovery == null || !_discovery!.isRunning)) {
+        if (_discovery == null) {
+          await _startDiscovery();
+        } else {
+          await _discovery!.start();
+          scan();
+        }
+      }
+    } else {
+      await _discovery?.stop();
+      if (_scanning) {
+        _scanning = false;
+        _events.add(const MeshScanChanged(false));
+      }
+    }
+  }
+
+  /// Refreshes presence and shows the scanning state for a short moment.
+  void scan() {
+    _discovery?.announceNow();
+    _scanning = true;
+    _events.add(const MeshScanChanged(true));
+    _scanTimer?.cancel();
+    _scanTimer = Timer(const Duration(seconds: 3), () {
+      _scanning = false;
+      if (!_events.isClosed) _events.add(const MeshScanChanged(false));
+    });
+  }
+
+  void stopScan() {
+    _scanTimer?.cancel();
+    if (!_scanning) return;
+    _scanning = false;
+    if (!_events.isClosed) _events.add(const MeshScanChanged(false));
+  }
+
+  /// Opens a direct connection without waiting for a beacon. Used by tests and
+  /// by a manual "connect by address" flow; the handshake is identical.
+  Future<void> connectToEndpoint(String address, int port) async {
+    final Socket socket = await Socket.connect(
+      address,
+      port,
+      timeout: const Duration(seconds: 4),
+    );
+    socket.setOption(SocketOption.tcpNoDelay, true);
+    unawaited(_handshake(PeerChannel(socket, inbound: false)));
+  }
+
+  void _onBeacon(DiscoveredPeer peer) {
+    final DiscoveredPeer? previous = _peers[peer.id];
+    _peers[peer.id] = peer;
+    _events.add(MeshPeerSeen(peer));
+
+    if (previous != null &&
+        (previous.address != peer.address || previous.port != peer.port)) {
+      // The device changed networks or restarted; the old socket is stale.
+      _dropSession(peer.id);
+    }
+    unawaited(_dial(peer));
+  }
+
+  Future<void> _dial(DiscoveredPeer peer) async {
+    if (!_running || _sessions.containsKey(peer.id)) return;
+    // Deterministic initiator: the smaller device ID always dials.
+    if (identity.deviceId.compareTo(peer.id) >= 0) return;
+
+    final DateTime now = DateTime.now();
+    final DateTime? last = _dialAttempts[peer.id];
+    if (last != null && now.difference(last) < const Duration(seconds: 3)) {
+      return;
+    }
+    _dialAttempts[peer.id] = now;
+
+    try {
+      final Socket socket = await Socket.connect(
+        peer.address,
+        peer.port,
+        timeout: const Duration(seconds: 4),
+      );
+      socket.setOption(SocketOption.tcpNoDelay, true);
+      unawaited(_handshake(PeerChannel(socket, inbound: false), expected: peer));
+    } on Object {
+      // The peer may have stopped or changed address; the next beacon retries.
+    }
+  }
+
+  void _accept(Socket socket) {
+    if (!_running) {
+      socket.destroy();
+      return;
+    }
+    socket.setOption(SocketOption.tcpNoDelay, true);
+    unawaited(_handshake(PeerChannel(socket, inbound: true)));
+  }
+
+  Future<void> _handshake(PeerChannel channel, {DiscoveredPeer? expected}) async {
+    bool authenticated = false;
+    String? peerId;
+    List<int>? peerKey;
+    String peerName = 'Amethyst device';
+    AppPlatform peerPlatform = AppPlatform.unknown;
+    String peerOs = '';
+    String? peerKeyBase64;
+
+    void sendHello() {
+      channel.sendRaw(jsonEncode({
+        't': 'hello',
+        'v': Wire.version,
+        'id': identity.deviceId,
+        'k': identity.publicKeyBase64,
+        'n': identity.name,
+        'p': identity.platform.storageKey,
+        'o': identity.osVersion,
+      }));
+    }
+
+    sendHello();
+
+    Future<void> onFrame(Map<String, Object?> frame) async {
+      if (peerId == null) {
+        final List<int>? key = await _readHello(frame, channel, expected);
+        if (key == null) {
+          await channel.close();
+          return;
+        }
+        peerId = frame['id']! as String;
+        peerKey = key;
+        peerKeyBase64 = frame['k']! as String;
+        peerName = (frame['n'] as String?)?.trim().isNotEmpty == true
+            ? (frame['n']! as String)
+            : 'Amethyst device';
+        peerPlatform = AppPlatformInfo.fromStorageKey(frame['p'] as String?);
+        peerOs = (frame['o'] as String?) ?? '';
+
+        channel.sendRaw(await identity.crypto.signFrame(
+          type: 'auth',
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          nonce: Wire.randomNonce(),
+          body: const <String, Object?>{},
+        ));
+        return;
+      }
+
+      final IncomingFrame? verified = await verifyIncomingFrame(
+        raw: frame,
+        senderPublicKey: peerKey!,
+        guard: _guard,
+      );
+      if (verified == null) {
+        await channel.close();
+        return;
+      }
+
+      if (!authenticated) {
+        if (verified.type != 'auth') {
+          await channel.close();
+          return;
+        }
+        authenticated = true;
+        final String id = peerId!;
+        if (_sessions.containsKey(id)) {
+          await channel.close();
+          return;
+        }
+        final EcosystemDevice device = EcosystemDevice(
+          id: id,
+          name: peerName,
+          platform: peerPlatform,
+          osVersion: peerOs,
+          lastSeen: DateTime.now(),
+          ipAddress: channel.remoteAddress,
+          publicKeyBase64: peerKeyBase64,
+        );
+        _sessions[id] = _PeerSession(channel: channel, device: device);
+        _events.add(MeshPeerConnected(device));
+        return;
+      }
+
+      _events.add(MeshFrame(peerId!, verified));
+    }
+
+    // Frames are handled in order; signature verification is asynchronous and
+    // must not let a later frame overtake an earlier one.
+    Future<void> chain = Future<void>.value();
+    channel.frames.listen(
+      (Map<String, Object?> frame) {
+        chain = chain.then((_) async {
+          if (channel.isClosed) return;
+          await onFrame(frame);
+        }).catchError((Object _) async {
+          await channel.close();
+        });
+      },
+      onError: (Object _) => channel.close(),
+      onDone: () {
+        final String? id = peerId;
+        channel.close();
+        if (id != null) _removeSession(id, channel);
+      },
+    );
+  }
+
+  Future<List<int>?> _readHello(
+    Map<String, Object?> frame,
+    PeerChannel channel,
+    DiscoveredPeer? expected,
+  ) async {
+    if (frame['t'] != 'hello' || frame['v'] != Wire.version) return null;
+    final Object? idValue = frame['id'];
+    final Object? keyValue = frame['k'];
+    if (idValue is! String || keyValue is! String) return null;
+
+    Uint8List key;
+    try {
+      key = base64Decode(keyValue);
+    } on Object {
+      return null;
+    }
+    if (key.length != 32) return null;
+    if (await DeviceCrypto.fingerprint(key) != idValue) return null;
+    if (idValue == identity.deviceId) return null;
+
+    // The smaller ID must be the dialer.
+    final bool shouldBeInbound = identity.deviceId.compareTo(idValue) > 0;
+    if (channel.inbound != shouldBeInbound) return null;
+
+    if (expected != null) {
+      if (expected.id != idValue || expected.publicKeyBase64 != keyValue) {
+        return null;
+      }
+    }
+    return key;
+  }
+
+  void _removeSession(String deviceId, PeerChannel channel) {
+    final _PeerSession? session = _sessions[deviceId];
+    if (session == null || session.channel != channel) return;
+    _sessions.remove(deviceId);
+    _guard.forget(deviceId);
+    _events.add(MeshPeerDisconnected(deviceId));
+  }
+
+  void _dropSession(String deviceId) {
+    final _PeerSession? session = _sessions.remove(deviceId);
+    if (session == null) return;
+    session.channel.close();
+    _guard.forget(deviceId);
+    _events.add(MeshPeerDisconnected(deviceId));
+  }
+
+  void _expirePeers() {
+    final DateTime now = DateTime.now();
+    final List<String> lost = [];
+    for (final MapEntry<String, DiscoveredPeer> entry in _peers.entries) {
+      if (now.difference(entry.value.seenAt).inSeconds > Wire.peerTimeoutSeconds) {
+        lost.add(entry.key);
+      }
+    }
+    for (final String id in lost) {
+      _peers.remove(id);
+      _events.add(MeshPeerLost(id));
+      _dropSession(id);
+    }
+  }
+
+  /// Sends one signed frame. Returns false when the peer is not connected.
+  Future<bool> send(
+    String deviceId,
+    String type,
+    Map<String, Object?> body,
+  ) async {
+    final _PeerSession? session = _sessions[deviceId];
+    if (session == null || session.channel.isClosed) return false;
+    final String frame = await identity.crypto.signFrame(
+      type: type,
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+      nonce: Wire.randomNonce(),
+      body: body,
+    );
+    final bool sent = session.channel.sendRaw(frame);
+    if (!sent) _dropSession(deviceId);
+    return sent;
+  }
+
+  /// Sends to every connected device in [deviceIds], returning those reached.
+  Future<List<String>> broadcast(
+    Iterable<String> deviceIds,
+    String type,
+    Map<String, Object?> body,
+  ) async {
+    final List<String> delivered = [];
+    for (final String id in deviceIds.toSet()) {
+      if (await send(id, type, body)) delivered.add(id);
+    }
+    return delivered;
+  }
+
+  Future<void> stop() async {
+    _running = false;
+    _presenceTimer?.cancel();
+    _scanTimer?.cancel();
+    // Copy first: closing a channel can make the peer's disconnect handler
+    // remove its session from the map while this loop is running.
+    final List<_PeerSession> sessions = List<_PeerSession>.of(_sessions.values);
+    _sessions.clear();
+    for (final _PeerSession session in sessions) {
+      await session.channel.close();
+    }
+    await _discovery?.dispose();
+    _discovery = null;
+    await _server?.close();
+    _server = null;
+    _peers.clear();
+  }
+
+  Future<void> dispose() async {
+    await stop();
+    await _events.close();
+  }
+}

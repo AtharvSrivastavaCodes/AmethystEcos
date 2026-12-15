@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Local network discovery. The Android 13+ runtime permissions for
-         nearby Wi-Fi are added when the real mDNS transport lands. -->
+    <!-- Local network only. Discovery uses a UDP broadcast on port 45231 and
+         authenticated TCP connections in both directions; nothing leaves the
+         LAN and no account or cloud service is involved. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>

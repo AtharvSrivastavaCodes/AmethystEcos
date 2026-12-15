@@ -1,51 +1,85 @@
+import 'dart:io';
+
 import 'package:amethystecos/app.dart';
-import 'package:amethystecos/features/devices/presentation/widgets/device_card.dart';
+import 'package:amethystecos/data/models/ecosystem.dart';
+import 'package:amethystecos/state/ecosystem_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('dashboard shows the ecosystem and its devices', (tester) async {
-    tester.view.physicalSize = const Size(1440, 1000);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+  late Directory directory;
+  late EcosystemController controller;
 
-    await tester.pumpWidget(const AmethystEcosApp(enableSplash: false));
-    await tester.pump(const Duration(milliseconds: 800));
-
-    expect(find.text('Violet Nexus'), findsOneWidget);
-    expect(find.text('Scan network'), findsOneWidget);
-    expect(find.byType(DeviceCard), findsWidgets);
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('amethyst_app_test');
+    controller = EcosystemController(
+      storageDirectory: directory,
+      enableMesh: false,
+    );
+    await controller.initialize();
   });
 
-  testWidgets('bottom navigation swaps to the devices page', (tester) async {
-    tester.view.physicalSize = const Size(420, 900);
+  tearDown(() async {
+    controller.dispose();
+    await directory.delete(recursive: true);
+  });
+
+  Future<void> pumpApp(WidgetTester tester, {Size size = const Size(1440, 1000)}) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      AmethystEcosApp(enableSplash: false, controller: controller),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+  }
 
-    await tester.pumpWidget(const AmethystEcosApp(enableSplash: false));
-    await tester.pump(const Duration(milliseconds: 600));
+  testWidgets('starts on ecosystems and walks every destination', (tester) async {
+    await pumpApp(tester);
+
+    expect(find.text('No ecosystems yet'), findsOneWidget);
 
     await tester.tap(find.text('Devices'));
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
-
     expect(find.text('Rescan'), findsOneWidget);
+
+    await tester.tap(find.text('Invitations'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('No invitations right now'), findsOneWidget);
+
+    await tester.tap(find.text('Settings'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('This device'), findsOneWidget);
+    expect(find.text('Scan on open'), findsOneWidget);
   });
 
-  testWidgets('every screen lays out on a small phone', (tester) async {
-    tester.view.physicalSize = const Size(360, 780);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
+  testWidgets('shows a saved ecosystem from disk', (tester) async {
+    final Ecosystem? created = await controller.createEcosystem(
+      name: 'Violet Nexus',
+      deviceIds: const [],
+    );
+    expect(created, isNotNull);
 
-    await tester.pumpWidget(const AmethystEcosApp(enableSplash: false));
-    await tester.pump(const Duration(milliseconds: 600));
+    await pumpApp(tester);
+    expect(find.text('Violet Nexus'), findsOneWidget);
+    expect(find.text('Open Amethyst Table'), findsOneWidget);
+  });
+
+  testWidgets('every destination lays out on a small phone', (tester) async {
+    await pumpApp(tester, size: const Size(360, 780));
 
     for (final String label in const [
       'Devices',
-      'Ecosystem',
+      'Invitations',
       'Settings',
-      'Overview',
+      'Ecosystems',
     ]) {
       await tester.tap(find.text(label));
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect(tester.takeException(), isNull, reason: '$label overflowed');
     }

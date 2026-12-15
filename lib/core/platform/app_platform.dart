@@ -5,6 +5,16 @@ import 'package:material_ui/material_ui.dart';
 enum AppPlatform { windows, linux, android, macos, web, unknown }
 
 extension AppPlatformInfo on AppPlatform {
+  /// Stable identifier written to disk and sent over the wire.
+  String get storageKey => name;
+
+  static AppPlatform fromStorageKey(String? key) {
+    for (final AppPlatform platform in AppPlatform.values) {
+      if (platform.name == key) return platform;
+    }
+    return AppPlatform.unknown;
+  }
+
   String get label => switch (this) {
     AppPlatform.windows => 'Windows',
     AppPlatform.linux => 'Linux',

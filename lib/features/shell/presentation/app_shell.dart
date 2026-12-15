@@ -6,9 +6,9 @@ import '../../../shared/widgets/amethyst_backdrop.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../state/ecosystem_controller.dart';
-import '../../dashboard/presentation/dashboard_page.dart';
 import '../../devices/presentation/devices_page.dart';
-import '../../ecosystem/presentation/ecosystem_map_page.dart';
+import '../../ecosystems/presentation/ecosystems_page.dart';
+import '../../invitations/presentation/invitations_page.dart';
 import '../../settings/presentation/settings_page.dart';
 
 /// Navigation destination of the shell.
@@ -21,9 +21,9 @@ class ShellDestination {
 }
 
 const List<ShellDestination> shellDestinations = [
-  ShellDestination('Overview', Icons.auto_awesome_mosaic_outlined, Icons.auto_awesome_mosaic_rounded),
+  ShellDestination('Ecosystems', Icons.diamond_outlined, Icons.diamond_rounded),
   ShellDestination('Devices', Icons.devices_other_outlined, Icons.devices_other_rounded),
-  ShellDestination('Ecosystem', Icons.hub_outlined, Icons.hub_rounded),
+  ShellDestination('Invitations', Icons.mark_email_unread_outlined, Icons.mark_email_unread_rounded),
   ShellDestination('Settings', Icons.tune_outlined, Icons.tune_rounded),
 ];
 
@@ -46,12 +46,9 @@ class _AppShellState extends State<AppShell> {
 
   Widget _pageFor(int index) {
     return switch (index) {
-      0 => DashboardPage(
-        onOpenDevices: () => _select(1),
-        onOpenEcosystem: () => _select(2),
-      ),
+      0 => EcosystemsPage(onOpenDevices: () => _select(1)),
       1 => const DevicesPage(),
-      2 => const EcosystemMapPage(),
+      2 => const InvitationsPage(),
       _ => const SettingsPage(),
     };
   }
@@ -226,17 +223,24 @@ class _RailItemState extends State<_RailItem> {
                     : AmethystColors.textSecondary,
               ),
               const SizedBox(width: 12),
-              Text(
-                widget.destination.label,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: active
-                      ? AmethystColors.textPrimary
-                      : AmethystColors.textSecondary,
+              Expanded(
+                child: Text(
+                  widget.destination.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active
+                        ? AmethystColors.textPrimary
+                        : AmethystColors.textSecondary,
+                  ),
                 ),
               ),
-              const Spacer(),
+              if (widget.destination.label == 'Invitations')
+                _InvitationBadge(
+                  count: EcosystemScope.of(context).pendingInvitationCount,
+                ),
               AnimatedOpacity(
                 duration: const Duration(milliseconds: 200),
                 opacity: active ? 1 : 0,
@@ -295,7 +299,7 @@ class _NetworkMiniCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Amethyst-Mesh',
+                  'Local network',
                   style: text.bodySmall?.copyWith(
                     fontSize: 12,
                     color: AmethystColors.textPrimary,
@@ -303,13 +307,48 @@ class _NetworkMiniCard extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '$online of $total shards online',
+                  '$online of $total devices online',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: text.bodySmall?.copyWith(fontSize: 10.5),
                 ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Small count shown next to the invitations destination.
+class _InvitationBadge extends StatelessWidget {
+  const _InvitationBadge({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    if (count <= 0) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: AmethystColors.bloom,
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: [
+          BoxShadow(
+            color: AmethystColors.bloom.withValues(alpha: 0.5),
+            blurRadius: 8,
+          ),
+        ],
+      ),
+      child: Text(
+        '$count',
+        style: const TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFF210A2A),
+        ),
       ),
     );
   }
@@ -397,6 +436,14 @@ class _BottomItem extends StatelessWidget {
                     : AmethystColors.textMuted,
               ),
             ),
+            if (destination.label == 'Invitations' &&
+                EcosystemScope.of(context).pendingInvitationCount > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: _InvitationBadge(
+                  count: EcosystemScope.of(context).pendingInvitationCount,
+                ),
+              ),
           ],
         ),
       ),

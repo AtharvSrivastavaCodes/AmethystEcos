@@ -4,7 +4,6 @@ import '../../../../core/platform/app_platform.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../data/models/ecosystem_device.dart';
 import '../../../../shared/widgets/glass_panel.dart';
-import '../../../../shared/widgets/signal_bars.dart';
 import '../../../../shared/widgets/status_chip.dart';
 
 Color statusColor(DeviceStatus status) => switch (status) {
@@ -12,6 +11,16 @@ Color statusColor(DeviceStatus status) => switch (status) {
   DeviceStatus.idle => AmethystColors.warning,
   DeviceStatus.offline => AmethystColors.textMuted,
 };
+
+/// "Seen just now" style label for a peer, without exposing its address.
+String lastSeenLabel(EcosystemDevice device) {
+  if (device.isSelf) return 'This device';
+  final Duration age = DateTime.now().difference(device.lastSeen);
+  if (age.inSeconds < 60) return 'Seen just now';
+  if (age.inMinutes < 60) return 'Seen ${age.inMinutes}m ago';
+  if (age.inHours < 24) return 'Seen ${age.inHours}h ago';
+  return 'Seen ${age.inDays}d ago';
+}
 
 /// One tappable row in the device list.
 ///
@@ -22,20 +31,21 @@ class DeviceCard extends StatelessWidget {
     super.key,
     required this.device,
     this.onTap,
+    this.onInvite,
     this.compact = false,
   });
 
   final EcosystemDevice device;
   final VoidCallback? onTap;
+  final VoidCallback? onInvite;
   final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final Color status = statusColor(device.status);
     final TextTheme text = Theme.of(context).textTheme;
-    final String address = device.isHost
-        ? device.ipAddress
-        : '${device.ipAddress}  ·  ${device.latencyMs} ms';
+    final String detail =
+        '${device.platform.label} · ${lastSeenLabel(device)}';
 
     return GlassPanel(
       onTap: onTap,
@@ -65,7 +75,7 @@ class DeviceCard extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                '${device.osVersion} · ${device.role}',
+                detail,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: text.bodySmall?.copyWith(
@@ -77,21 +87,33 @@ class DeviceCard extends StatelessWidget {
           );
 
           final Widget statusChip = StatusChip(
-            label: device.status.label,
-            color: status,
-            pulse: device.status == DeviceStatus.online,
+            label: device.isSelf ? 'You' : device.status.label,
+            color: device.isSelf ? AmethystColors.amethystLight : status,
+            pulse: device.status == DeviceStatus.online && !device.isSelf,
           );
 
-          final Widget chevron = onTap == null
-              ? const SizedBox.shrink()
-              : const Padding(
-                  padding: EdgeInsets.only(left: 8),
-                  child: Icon(
-                    Icons.chevron_right_rounded,
+          final Widget actions = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (onInvite != null)
+                IconButton(
+                  tooltip: 'Invite to an ecosystem',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(
+                    Icons.group_add_outlined,
                     size: 18,
-                    color: AmethystColors.textMuted,
+                    color: AmethystColors.amethystLight,
                   ),
-                );
+                  onPressed: onInvite,
+                ),
+              if (onTap != null)
+                const Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: AmethystColors.textMuted,
+                ),
+            ],
+          );
 
           final Widget badge = _PlatformBadge(device: device);
 
@@ -104,24 +126,22 @@ class DeviceCard extends StatelessWidget {
                     badge,
                     const SizedBox(width: 12),
                     Expanded(child: identity),
-                    chevron,
+                    actions,
                   ],
                 ),
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    SignalBars(value: device.signal),
-                    const SizedBox(width: 8),
                     statusChip,
-                    const SizedBox(width: 10),
-                    Flexible(
+                    const SizedBox(width: 8),
+                    Expanded(
                       child: Text(
-                        address,
+                        'os: ${device.osVersion}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.end,
                         style: text.bodySmall?.copyWith(
-                          fontSize: 11,
+                          fontSize: 10.5,
                           color: AmethystColors.textMuted,
                         ),
                       ),
@@ -136,49 +156,11 @@ class DeviceCard extends StatelessWidget {
             children: [
               badge,
               const SizedBox(width: 14),
-              Expanded(
-                child: Row(
-                  children: [
-                    Flexible(child: identity),
-                    if (device.isHost) ...[
-                      const SizedBox(width: 8),
-                      const StatusChip(
-                        label: 'Host',
-                        color: AmethystColors.amethystLight,
-                        icon: Icons.workspace_premium_rounded,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              Expanded(child: identity),
               const SizedBox(width: 12),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 190),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SignalBars(value: device.signal),
-                        const SizedBox(width: 8),
-                        Flexible(child: statusChip),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      address,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall?.copyWith(
-                        fontSize: 11,
-                        color: AmethystColors.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              chevron,
+              statusChip,
+              const SizedBox(width: 6),
+              actions,
             ],
           );
         },
