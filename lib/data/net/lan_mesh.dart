@@ -212,19 +212,18 @@ class LanMesh {
       timeout: const Duration(seconds: 4),
     );
     socket.setOption(SocketOption.tcpNoDelay, true);
-    unawaited(_handshake(PeerChannel(socket, inbound: false)));
+    unawaited(_handshake(PeerChannel(socket, inbound: false), manual: true));
   }
 
   void _onBeacon(DiscoveredPeer peer) {
-    final DiscoveredPeer? previous = _peers[peer.id];
     _peers[peer.id] = peer;
     _events.add(MeshPeerSeen(peer));
 
-    if (previous != null &&
-        (previous.address != peer.address || previous.port != peer.port)) {
-      // The device changed networks or restarted; the old socket is stale.
-      _dropSession(peer.id);
-    }
+    // A device with several interfaces (or a loopback test) can send beacons
+    // from different source addresses. Do not tear down a live authenticated
+    // session for that: the address is only a hint for the next dial. If the
+    // peer really restarted or changed networks, its socket closes and the
+    // next beacon dials the new address.
     unawaited(_dial(peer));
   }
 
@@ -267,6 +266,7 @@ class LanMesh {
   Future<void> _handshake(
     PeerChannel channel, {
     DiscoveredPeer? expected,
+    bool manual = false,
   }) async {
     final EphemeralKey ephemeral = await EphemeralKey.generate();
     bool helloVerified = false;
@@ -277,6 +277,10 @@ class LanMesh {
     AppPlatform peerPlatform = AppPlatform.unknown;
     String peerOs = '';
     String? peerKeyBase64;
+    // A stalled handshake must not keep a socket open forever.
+    final Timer handshakeTimer = Timer(const Duration(seconds: 10), () {
+      if (cipher == null) unawaited(channel.close());
+    });
 
     void sendHello() {
       channel.sendRaw(
@@ -288,6 +292,7 @@ class LanMesh {
           'n': identity.name,
           'p': identity.platform.storageKey,
           'o': identity.osVersion,
+          'manual': manual,
         }),
       );
     }
@@ -311,8 +316,14 @@ class LanMesh {
       if (!helloVerified) {
         // The first line must be the peer's hello and must match the key
         // fingerprint that forms its device ID.
-        final List<int>? key = await _readHello(frame, channel, expected);
+        final List<int>? key = await _readHello(
+          frame,
+          channel,
+          expected,
+          allowAnyDialer: manual,
+        );
         if (key == null) {
+          handshakeTimer.cancel();
           await channel.close();
           return;
         }
@@ -398,6 +409,7 @@ class LanMesh {
           initiator: !channel.inbound,
         );
         cipher = derived;
+        handshakeTimer.cancel();
 
         final String id = peerId!;
         if (_sessions.containsKey(id)) {
@@ -441,6 +453,7 @@ class LanMesh {
       },
       onError: (Object _) => channel.close(),
       onDone: () {
+        handshakeTimer.cancel();
         final String? id = peerId;
         channel.close();
         if (id != null) _removeSession(id, channel);
@@ -451,8 +464,9 @@ class LanMesh {
   Future<List<int>?> _readHello(
     Map<String, Object?> frame,
     PeerChannel channel,
-    DiscoveredPeer? expected,
-  ) async {
+    DiscoveredPeer? expected, {
+    bool allowAnyDialer = false,
+  }) async {
     if (frame['t'] != 'hello' || frame['v'] != Wire.version) return null;
     final Object? idValue = frame['id'];
     final Object? keyValue = frame['k'];
@@ -468,9 +482,14 @@ class LanMesh {
     if (await DeviceCrypto.fingerprint(key) != idValue) return null;
     if (idValue == identity.deviceId) return null;
 
-    // The smaller ID must be the dialer.
+    // Automatic beacon connections always let the smaller ID dial, which
+    // prevents duplicate sockets. A manual connect may come from either side.
+    final bool manualDialer = frame['manual'] == true;
     final bool shouldBeInbound = identity.deviceId.compareTo(idValue) > 0;
-    if (channel.inbound != shouldBeInbound) return null;
+    if (channel.inbound != shouldBeInbound &&
+        !(allowAnyDialer || manualDialer)) {
+      return null;
+    }
 
     if (expected != null) {
       if (expected.id != idValue || expected.publicKeyBase64 != keyValue) {

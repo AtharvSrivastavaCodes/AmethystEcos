@@ -83,13 +83,21 @@ Structured identity fields:
   45231. The beacon contains only the app tag, protocol version, device ID,
   display name, platform, OS string, TCP listener port and public key.
 - **Connection:** TCP listener on an ephemeral port in each app instance.
-- **Handshake:** the device with the lexicographically smaller device ID always
-  dials, which prevents duplicate connections. Both sides send a `hello` with
-  their public key; the receiver checks that the key fingerprints to the claimed
-  device ID, then both sides send a signed `auth` frame.
+- **Handshake:** the device with the lexicographically smaller device ID dials
+  automatic (beacon-driven) connections, which prevents duplicate sockets. Both
+  sides send a `hello` with their public key; the receiver checks that the key
+  fingerprints to the claimed device ID, then both sides send a signed `auth`
+  frame that includes a fresh X25519 ephemeral public key. A stalled handshake
+  is closed after 10 seconds.
+- **Session encryption:** both sides derive directional AES-256-GCM keys with
+  HKDF-SHA256 from the X25519 shared secret. Every frame after `auth` is
+  encrypted and authenticated. Replayed, reordered or modified ciphertext is
+  rejected; the connection is closed on the first bad record.
 - **Frames:** newline-delimited JSON. Every frame after `hello` carries type,
   sender ID, timestamp, random nonce, body and Ed25519 signature. Frames older
   than 5 minutes, with a reused nonce, or with a bad signature are rejected.
+- **Manual connect:** `Devices → Connect by address` lets either device dial.
+  The handshake and encryption are identical to beacon-driven connections.
 - **Forwarding:** connected members relay valid messages to other connected
   members, so chat does not depend on the creator being online.
 
@@ -171,8 +179,14 @@ its own Amethyst Table. Switching ecosystems never mixes messages because the
 controller keys messages, indexes and caches by ecosystem ID and the database
 stores an `ecosystem_id` on every message row.
 
-The last selected ecosystem is not yet persisted; switching happens from the
-in-app ecosystem list or navigation rail.
+The last opened ecosystem is stored in local settings and restored on the next
+start. Switching happens from the in-app ecosystem list or the navigation rail;
+each ecosystem keeps its own members, revision and Amethyst Table history.
+
+Only the creator (administrator) can invite devices, add or remove members, or
+rename and delete the ecosystem. Other devices are regular members. A membership
+frame that changes the member set is accepted only from the creator. A regular
+member may only publish its own display-name change.
 
 ## Amethyst Table and message synchronization
 
@@ -249,9 +263,12 @@ numbers are assigned per sender in file order. The old files are left untouched.
 
 - Persistent Ed25519 identity; private seed in platform secure storage.
 - Signed handshake proves the peer owns the advertised public key and device ID.
+- The session is encrypted with X25519 + HKDF-SHA256 + AES-256-GCM using fresh
+  ephemeral keys for every connection.
 - Every post-handshake frame is signed, timestamp-checked and nonce-checked.
 - Invitations require explicit acceptance; prior trust never grants membership
-  in another ecosystem.
+  in another ecosystem. An `inviteAccept` frame is honoured only when the
+  receiving creator has a matching pending invitation for that device.
 - Membership, invitation and message frames are authorized against local
   ecosystem membership at the controller/service layer, not only in the UI.
 - Message protocol version and per-sender sequence numbers are validated.
@@ -271,7 +288,7 @@ numbers are assigned per sender in file order. The old files are left untouched.
 | --- | --- |
 | Linux desktop | Target. Code paths exist; native build needs a Linux toolchain (see Limitations). |
 | Windows desktop | Target. Code paths exist; build/run needs a Windows machine with Visual Studio. |
-| Android | Target. Manifest uses only `INTERNET`; build needs Android SDK. |
+| Android | Target. Release APK builds with Android SDK 36 and JDK 17. Runtime on a physical device is not yet tested. |
 | Chrome/web | UI preview only. Socket and SQLite/secure-storage native paths are not usable as a full local-network app in a browser. |
 
 ### Platform notes
@@ -384,7 +401,8 @@ a side rail and visible scrollbars; phones use a bottom bar with a badge.
 - Linux: `clang`, `cmake`, `ninja`, GTK 3 development headers, libsecret
   development headers for `flutter_secure_storage_linux`.
 - Windows: Visual Studio with Desktop C++ workload.
-- Android: Android SDK 36+, a device or emulator. Min SDK 24.
+- Android: Android SDK with platforms 35 and 36, build-tools 36.0.0, NDK
+  28.2, CMake 3.22.1 and JDK 17; a device or emulator. Min SDK 24.
 
 | Dependency | Purpose | License / status |
 | --- | --- | --- |
@@ -464,12 +482,20 @@ The test suite covers:
   migration.
 - Signed frame verification, tamper rejection, wrong-key rejection, replay and
   stale-frame rejection.
+- Manual connection from either device ID, rejection of a forged invitation
+  acceptance, rejection of a non-creator membership change and member rename
+  propagation.
 - SQLite state/message persistence, duplicate suppression, chronological order,
   pagination, sequence metadata, cascading delete, legacy import and known
   device persistence.
 - Loopback two-controller integration: authenticated connection, invitation,
   acceptance, membership, message, ack and restart persistence.
 - Offline message sync after reconnect without duplicates.
+- UDP beacon discovery between two meshes on loopback, automatic authenticated
+  connection, encrypted frames in both directions, and discovery pause/resume.
+- Manual connection from the larger device ID, rejection of forged invitation
+  acceptance and non-creator membership changes, member rename propagation and
+  last-opened-ecosystem restore.
 - Widget layout on desktop and 360 px phone sizes, create-ecosystem flow and
   every destination.
 
@@ -502,19 +528,23 @@ Fully implemented in code and covered by automated tests:
 - Ecosystem create, invite, accept, reject, cancel, rename, member removal,
   leave, delete and membership revision rules.
 - Multiple simultaneous ecosystems with independent membership and chat history.
+- AES-256-GCM session encryption with fresh X25519 keys per connection.
 - Amethyst Table send/receive, sender names, timestamps, delivery acks, local
   persistence, pagination, idempotent deduplication.
+- Last opened ecosystem restored after a restart.
 - Per-sender sequence numbers, SQLite sync cursors, `syncState` exchange and
   missing-message catch-up after reconnect.
 - Message relay to other connected members.
 - Responsive desktop/mobile UI, keyboard focus, motion setting, network
   diagnostics and device rename UI.
+- Android release APK build (`flutter build apk --release`, debug-signed local
+  build) and web compile check.
 
 Implemented in code but not fully verified in this environment:
 
 - Native Linux desktop runtime and build.
-- Android build, permissions at runtime, backgrounding, lifecycle and safe-area
-  behavior on a device.
+- Android runtime: permissions, backgrounding, lifecycle and safe-area
+  behavior on a physical device.
 - Windows build and runtime.
 - Real two-device LAN discovery/invite/chat flow.
 
@@ -526,17 +556,16 @@ Not implemented:
 - Background execution/foreground service on Android.
 - Attachment, image or file messages; typing indicators; read receipts beyond
   delivery ack.
-- Persisting the last selected ecosystem.
 - Physical-device hardware testing.
 
 ## Known limitations and remaining platform checks
 
-- **Environment blocked native builds here:** `flutter build linux --release`
-  fails because `clang++` and GTK 3 development headers are missing;
-  `flutter build apk --release` fails because no Android SDK is installed;
-  `flutter build windows --release` cannot run on Linux. Automated checks were
-  run on the host Dart/Flutter VM and the web build was checked for
-  compatibility only.
+- **Native build coverage in this environment:** the release APK was built on
+  a Windows host with Android SDK 36 and JDK 17. `flutter build windows
+  --release` could not run because Visual Studio with the Desktop C++ workload
+  is not installed on this host. `flutter build linux --release` was not run
+  here because the host is Windows. Automated tests run on the host Dart/Flutter
+  VM; the web build is checked for compile compatibility only.
 - **Web is a preview:** browsers cannot bind UDP/TCP sockets or open the SQLite
   native asset used here, so the web build uses an in-memory store and cannot
   persist, discover or sync. Web is retained only as a UI preview.
@@ -567,9 +596,11 @@ Not implemented:
 - [x] Manual connect fallback and network diagnostics
 - [ ] mDNS/DNS-SD and Android NSD discovery adapters
 - [ ] Native Wi-Fi/subnet information on Linux, Windows and Android
-- [ ] Persist last selected ecosystem and local read positions
+- [x] Persist last selected ecosystem (local read positions still in memory)
+- [ ] Persist per-ecosystem read positions
 - [ ] Foreground/background delivery strategy for Android
 - [ ] File and image sharing inside an ecosystem
+- [x] Android release APK build
 - [ ] Physical device verification on Linux, Windows and Android
 
 ## Branding

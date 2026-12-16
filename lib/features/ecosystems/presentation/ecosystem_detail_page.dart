@@ -48,8 +48,11 @@ class EcosystemDetailPage extends StatelessWidget {
                                 _Hero(ecosystem: ecosystem),
                                 const SizedBox(height: 18),
                                 _MembersCard(ecosystem: ecosystem),
-                                const SizedBox(height: 18),
-                                _AddDevicesCard(ecosystem: ecosystem),
+                                if (ecosystem.createdBy ==
+                                    controller.deviceId) ...[
+                                  const SizedBox(height: 18),
+                                  _AddDevicesCard(ecosystem: ecosystem),
+                                ],
                                 const SizedBox(height: 18),
                                 _OutgoingInvites(ecosystem: ecosystem),
                                 const SizedBox(height: 18),

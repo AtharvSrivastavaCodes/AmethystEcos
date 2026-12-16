@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:amethystecos/core/platform/app_platform.dart';
 import 'package:amethystecos/data/identity/secret_store.dart';
 import 'package:amethystecos/data/models/chat_message.dart';
 import 'package:amethystecos/data/models/ecosystem.dart';
@@ -229,5 +230,149 @@ void main() {
           .length,
       1,
     );
+  });
+
+  test('manual connect works when the larger device ID dials', () async {
+    final Directory dirC = await Directory.systemTemp.createTemp(
+      'amethyst_sync_c',
+    );
+    final Directory dirD = await Directory.systemTemp.createTemp(
+      'amethyst_sync_d',
+    );
+    final EcosystemController c = await start(dirC);
+    final EcosystemController d = await start(dirD);
+    try {
+      final EcosystemController bigger = c.deviceId.compareTo(d.deviceId) > 0
+          ? c
+          : d;
+      final EcosystemController smaller = identical(bigger, c) ? d : c;
+      final int? port = meshes[smaller.deviceId]?.port;
+      expect(port, isNotNull);
+      await meshes[bigger.deviceId]!.connectToEndpoint('127.0.0.1', port!);
+      await waitFor(
+        () =>
+            c.isConnected(d.deviceId) &&
+            d.isConnected(c.deviceId) &&
+            c.deviceFor(d.deviceId) != null,
+        reason: 'manual connection from the larger device ID',
+      );
+    } finally {
+      c.dispose();
+      d.dispose();
+      controllers.remove(c);
+      controllers.remove(d);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await dirC.delete(recursive: true);
+      await dirD.delete(recursive: true);
+    }
+  });
+
+  test(
+    'a device without an invitation cannot join by sending inviteAccept',
+    () async {
+      final Ecosystem? created = await a.createEcosystem(
+        name: 'Private Table',
+        deviceIds: const [],
+      );
+      final String ecosystemId = created!.id;
+      expect(a.ecosystemById(ecosystemId)!.contains(b.deviceId), isFalse);
+
+      final bool sent = await meshes[b.deviceId]!.send(
+        a.deviceId,
+        'inviteAccept',
+        {
+          'invitationId': 'inv_forged',
+          'ecosystemId': ecosystemId,
+          'member': {
+            'deviceId': b.deviceId,
+            'name': b.deviceName,
+            'platform': b.devicePlatform.storageKey,
+            'joinedAt': DateTime.now().millisecondsSinceEpoch,
+          },
+        },
+      );
+      expect(sent, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(a.ecosystemById(ecosystemId)!.contains(b.deviceId), isFalse);
+    },
+  );
+
+  test('a non-creator cannot add members through a membership frame', () async {
+    final Ecosystem? created = await a.createEcosystem(
+      name: 'Guarded Table',
+      deviceIds: [b.deviceId],
+    );
+    final String ecosystemId = created!.id;
+    await waitFor(() => b.incomingInvitations.isNotEmpty);
+    await b.acceptInvitation(b.incomingInvitations.single.id);
+    await waitFor(
+      () => a.ecosystemById(ecosystemId)?.contains(b.deviceId) ?? false,
+    );
+
+    final Ecosystem current = a.ecosystemById(ecosystemId)!;
+    final Map<String, Object?> forged = current.toJson();
+    forged['revision'] = current.revision + 1;
+    forged['members'] = [
+      for (final EcosystemMember member in current.members) member.toJson(),
+      {
+        'deviceId': 'intruder_device',
+        'name': 'Intruder',
+        'platform': 'windows',
+        'joinedAt': DateTime.now().millisecondsSinceEpoch,
+      },
+    ];
+    final bool sent = await meshes[b.deviceId]!.send(
+      a.deviceId,
+      'membership',
+      forged,
+    );
+    expect(sent, isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(a.ecosystemById(ecosystemId)!.contains('intruder_device'), isFalse);
+  });
+
+  test(
+    'a member rename reaches the creator and keeps the membership',
+    () async {
+      final Ecosystem? created = await a.createEcosystem(
+        name: 'Rename Table',
+        deviceIds: [b.deviceId],
+      );
+      final String ecosystemId = created!.id;
+      await waitFor(() => b.incomingInvitations.isNotEmpty);
+      await b.acceptInvitation(b.incomingInvitations.single.id);
+      await waitFor(
+        () => a.ecosystemById(ecosystemId)?.contains(b.deviceId) ?? false,
+      );
+
+      final String bId = b.deviceId;
+      expect(await b.renameDevice('Renamed Phone'), isTrue);
+      await waitFor(
+        () =>
+            a.ecosystemById(ecosystemId)?.member(bId)?.name == 'Renamed Phone',
+        reason: 'renamed member to reach the creator',
+      );
+      expect(a.ecosystemById(ecosystemId)!.contains(bId), isTrue);
+    },
+  );
+
+  test('the last opened ecosystem is restored after restart', () async {
+    final Ecosystem? created = await a.createEcosystem(
+      name: 'Restore Lab',
+      deviceIds: const [],
+    );
+    final String ecosystemId = created!.id;
+    a.markEcosystemOpened(ecosystemId);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+
+    final EcosystemController restarted = EcosystemController(
+      storageDirectory: dirA,
+      secretStore: stores[dirA.path],
+      enableMesh: false,
+    );
+    controllers.add(restarted);
+    await restarted.initialize();
+    expect(restarted.lastEcosystemId, ecosystemId);
+    expect(restarted.ecosystemById(ecosystemId), isNotNull);
   });
 }

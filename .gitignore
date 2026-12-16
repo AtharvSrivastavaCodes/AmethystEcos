@@ -71,6 +71,7 @@ macos/Flutter/ephemeral/
 # Native build scratch directories
 windows/build/
 linux/build/
+android/build/
 
 
 # CMake

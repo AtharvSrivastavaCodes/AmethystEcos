@@ -23,7 +23,17 @@ void main() {
 
   tearDown(() async {
     controller.dispose();
-    await directory.delete(recursive: true);
+    // dispose() closes the SQLite handle after pending saves finish. On
+    // Windows the files stay locked until that completes, so retry briefly.
+    for (int attempt = 0; attempt < 40; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      try {
+        if (await directory.exists()) await directory.delete(recursive: true);
+        return;
+      } on FileSystemException {
+        // Still closing; try again.
+      }
+    }
   });
 
   Future<void> pumpApp(

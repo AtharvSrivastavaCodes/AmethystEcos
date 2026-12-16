@@ -459,6 +459,8 @@ class EcosystemController extends ChangeNotifier {
   Future<bool> inviteDevice(String ecosystemId, String targetDeviceId) async {
     final Ecosystem? ecosystem = _ecosystems[ecosystemId];
     if (ecosystem == null || !ecosystem.contains(deviceId)) return false;
+    // Only the creator (administrator) may add members to an ecosystem.
+    if (ecosystem.createdBy != deviceId) return false;
     if (ecosystem.contains(targetDeviceId) || targetDeviceId == deviceId) {
       return false;
     }
@@ -1011,10 +1013,18 @@ class EcosystemController extends ChangeNotifier {
     // A member may only accept as itself. Check before consuming the invite.
     if (accepting.deviceId != fromDeviceId) return;
 
+    // There must be a real pending invitation for this device and ecosystem.
+    // Otherwise any connected device could claim a place in the table.
     final int inviteIndex = _invitations.indexWhere(
-      (Invitation i) => i.id == invitationId,
+      (Invitation i) =>
+          !i.isIncoming &&
+          i.id == invitationId &&
+          i.ecosystemId == ecosystemId &&
+          i.toDeviceId == fromDeviceId,
     );
-    if (inviteIndex >= 0) _invitations.removeAt(inviteIndex);
+    if (inviteIndex < 0) return;
+    if (!_invitations[inviteIndex].isPending) return;
+    _invitations.removeAt(inviteIndex);
 
     if (!ecosystem.contains(fromDeviceId)) {
       final Ecosystem updated = ecosystem.withMembership(
@@ -1066,8 +1076,12 @@ class EcosystemController extends ChangeNotifier {
       return;
     }
     // Immutable fields and the creator's name are never taken from a peer.
+    // Timestamps travel as milliseconds, so compare at that precision: the
+    // creator's in-memory DateTime can hold microseconds that the peer never
+    // receives.
     if (incoming.createdBy != local.createdBy ||
-        incoming.createdAt != local.createdAt) {
+        incoming.createdAt.millisecondsSinceEpoch !=
+            local.createdAt.millisecondsSinceEpoch) {
       return;
     }
 
@@ -1077,16 +1091,53 @@ class EcosystemController extends ChangeNotifier {
     }
     if (incoming.revision < local.revision) return;
 
+    // Only the creator (administrator) may change who is in the ecosystem.
+    final bool sameMemberIds = _sameMemberIds(incoming.members, local.members);
+    if (!sameMemberIds) {
+      if (fromDeviceId != local.createdBy) return;
+    } else if (fromDeviceId != local.createdBy) {
+      // A regular member may only publish its own display-name change.
+      for (final EcosystemMember member in incoming.members) {
+        final EcosystemMember? previous = local.member(member.deviceId);
+        if (previous == null) return;
+        if (previous.name != member.name && member.deviceId != fromDeviceId) {
+          return;
+        }
+      }
+    }
+
+    // Two devices can bump the revision at the same time (for example a
+    // member renames while the creator accepts an invitation). At an equal
+    // revision, accept only the sender's own display-name change and merge
+    // just that field, so no device overwrites another device's name.
+    if (incoming.revision == local.revision) {
+      EcosystemMember? renamed;
+      for (final EcosystemMember member in local.members) {
+        final EcosystemMember? other = incoming.member(member.deviceId);
+        if (other == null) return;
+        if (member.name != other.name) {
+          if (member.deviceId != fromDeviceId) return;
+          renamed = member.copyWith(name: other.name);
+        }
+      }
+      if (renamed == null) return;
+      final Ecosystem merged = local.withMembership(
+        List<EcosystemMember>.unmodifiable([
+          for (final EcosystemMember member in local.members)
+            if (member.deviceId == renamed.deviceId) renamed else member,
+        ]),
+      );
+      _ecosystems[incoming.id] = merged;
+      _persist();
+      notifyListeners();
+      return;
+    }
+
     // Only the creator may rename an ecosystem; other members can still sync
     // membership with a higher revision.
     final Ecosystem accepted = fromDeviceId == local.createdBy
         ? incoming
         : incoming.copyWith(name: local.name);
-    if (accepted.revision == local.revision &&
-        accepted.name == local.name &&
-        _sameMembers(accepted.members, local.members)) {
-      return;
-    }
 
     _ecosystems[incoming.id] = accepted;
     _invitations.removeWhere(
@@ -1261,14 +1312,12 @@ class EcosystemController extends ChangeNotifier {
 
   // ---------------------------------------------------------------- helpers
 
-  static bool _sameMembers(List<EcosystemMember> a, List<EcosystemMember> b) {
+  static bool _sameMemberIds(List<EcosystemMember> a, List<EcosystemMember> b) {
     if (a.length != b.length) return false;
-    for (int i = 0; i < a.length; i++) {
-      if (a[i].deviceId != b[i].deviceId || a[i].name != b[i].name) {
-        return false;
-      }
-    }
-    return true;
+    final Set<String> ids = {
+      for (final EcosystemMember member in b) member.deviceId,
+    };
+    return a.every((EcosystemMember member) => ids.contains(member.deviceId));
   }
 
   EcosystemMember _selfMember(DateTime now) => EcosystemMember(

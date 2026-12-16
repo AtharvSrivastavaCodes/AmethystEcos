@@ -469,6 +469,7 @@ class _InviteSheet extends StatelessWidget {
     final List<Ecosystem> candidates = controller.ecosystems
         .where(
           (ecosystem) =>
+              ecosystem.createdBy == controller.deviceId &&
               ecosystem.contains(controller.deviceId) &&
               !ecosystem.contains(device.id),
         )
