@@ -84,10 +84,7 @@ class AmethystShardPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            AmethystColors.amethystBright,
-            AmethystColors.amethystDeep,
-          ],
+          colors: [AmethystColors.amethystBright, AmethystColors.amethystDeep],
         ).createShader(bounds),
     );
 
@@ -104,10 +101,7 @@ class AmethystShardPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topRight,
           end: Alignment.bottomLeft,
-          colors: [
-            AmethystColors.amethystPale,
-            AmethystColors.amethyst,
-          ],
+          colors: [AmethystColors.amethystPale, AmethystColors.amethyst],
         ).createShader(bounds),
     );
 
@@ -140,9 +134,7 @@ class AmethystShardPainter extends CustomPainter {
             AmethystColors.bloom.withValues(alpha: 0.32),
             AmethystColors.bloom.withValues(alpha: 0),
           ],
-        ).createShader(
-          Rect.fromCircle(center: p(0.5, 0.66), radius: s * 0.30),
-        ),
+        ).createShader(Rect.fromCircle(center: p(0.5, 0.66), radius: s * 0.30)),
     );
 
     // Specular streak across the left facet.
@@ -194,9 +186,24 @@ class AmethystShardPainter extends CustomPainter {
     canvas.drawLine(hipL, hipR, girdle);
 
     if (sparkles) {
-      _sparkle(canvas, p(0.78, 0.15), s * 0.075, Colors.white.withValues(alpha: 0.9));
-      _sparkle(canvas, p(0.20, 0.55), s * 0.05, AmethystColors.amethystPale.withValues(alpha: 0.8));
-      _sparkle(canvas, p(0.68, 0.84), s * 0.035, AmethystColors.glint.withValues(alpha: 0.7));
+      _sparkle(
+        canvas,
+        p(0.78, 0.15),
+        s * 0.075,
+        Colors.white.withValues(alpha: 0.9),
+      );
+      _sparkle(
+        canvas,
+        p(0.20, 0.55),
+        s * 0.05,
+        AmethystColors.amethystPale.withValues(alpha: 0.8),
+      );
+      _sparkle(
+        canvas,
+        p(0.68, 0.84),
+        s * 0.035,
+        AmethystColors.glint.withValues(alpha: 0.7),
+      );
     }
   }
 

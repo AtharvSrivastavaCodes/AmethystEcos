@@ -44,6 +44,7 @@ class EcosystemController extends ChangeNotifier {
   final Map<String, int> _unread = {};
   final Map<String, bool> _historyComplete = {};
   final Set<String> _seenMessageIds = {};
+  final Set<String> _visibleTables = {};
 
   bool _ready = false;
   bool _initializing = false;
@@ -88,7 +89,9 @@ class EcosystemController extends ChangeNotifier {
   /// This device first, then discovered devices by name.
   List<EcosystemDevice> get devices {
     final List<EcosystemDevice> others = _peers.values.toList()
-      ..sort((EcosystemDevice a, EcosystemDevice b) => a.name.compareTo(b.name));
+      ..sort(
+        (EcosystemDevice a, EcosystemDevice b) => a.name.compareTo(b.name),
+      );
     return [selfDevice, ...others];
   }
 
@@ -110,15 +113,19 @@ class EcosystemController extends ChangeNotifier {
 
   Ecosystem? ecosystemById(String id) => _ecosystems[id];
 
-  List<Invitation> get incomingInvitations => _invitations
-      .where((Invitation i) => i.isIncoming && i.isPending)
-      .toList()
-    ..sort((Invitation a, Invitation b) => b.createdAt.compareTo(a.createdAt));
+  List<Invitation> get incomingInvitations =>
+      _invitations.where((Invitation i) => i.isIncoming && i.isPending).toList()
+        ..sort(
+          (Invitation a, Invitation b) => b.createdAt.compareTo(a.createdAt),
+        );
 
-  List<Invitation> get outgoingInvitations => _invitations
-      .where((Invitation i) => !i.isIncoming && i.isPending)
-      .toList()
-    ..sort((Invitation a, Invitation b) => b.createdAt.compareTo(a.createdAt));
+  List<Invitation> get outgoingInvitations =>
+      _invitations
+          .where((Invitation i) => !i.isIncoming && i.isPending)
+          .toList()
+        ..sort(
+          (Invitation a, Invitation b) => b.createdAt.compareTo(a.createdAt),
+        );
 
   int get pendingInvitationCount => incomingInvitations.length;
 
@@ -126,7 +133,8 @@ class EcosystemController extends ChangeNotifier {
       List<ChatMessage>.unmodifiable(_messages[ecosystemId] ?? const []);
 
   bool historyLoaded(String ecosystemId) => _messages.containsKey(ecosystemId);
-  bool historyComplete(String ecosystemId) => _historyComplete[ecosystemId] ?? false;
+  bool historyComplete(String ecosystemId) =>
+      _historyComplete[ecosystemId] ?? false;
   int unreadFor(String ecosystemId) => _unread[ecosystemId] ?? 0;
 
   bool isConnected(String deviceId) => _mesh?.isConnected(deviceId) ?? false;
@@ -144,8 +152,9 @@ class EcosystemController extends ChangeNotifier {
       _repository = repository;
       _logs = MessageLog(repository.directory);
 
-      final LocalIdentity identity =
-          await IdentityService.loadOrCreate(repository.identityFile);
+      final LocalIdentity identity = await IdentityService.loadOrCreate(
+        repository.identityFile,
+      );
       _identity = identity;
 
       final PersistedState state = await repository.loadState();
@@ -160,7 +169,8 @@ class EcosystemController extends ChangeNotifier {
       _pruneExpiredInvitations(notify: false);
 
       if (enableMesh) {
-        final LanMesh mesh = meshBuilder?.call(identity) ?? LanMesh(identity: identity);
+        final LanMesh mesh =
+            meshBuilder?.call(identity) ?? LanMesh(identity: identity);
         _mesh = mesh;
         _meshSubscription = mesh.events.listen(_onMeshEvent);
         try {
@@ -201,6 +211,13 @@ class EcosystemController extends ChangeNotifier {
     _mesh?.scan();
   }
 
+  /// Scans when the user opens a screen that shows nearby devices, unless
+  /// they turned "Scan on open" off in Settings.
+  void scanOnOpen() {
+    if (!_autoScan) return;
+    _mesh?.scan();
+  }
+
   Future<void> stopScan() async {
     _mesh?.stopScan();
   }
@@ -208,10 +225,29 @@ class EcosystemController extends ChangeNotifier {
   void _onMeshEvent(MeshEvent event) {
     switch (event) {
       case MeshPeerSeen(:final DiscoveredPeer peer):
-        _peers[peer.id] = peer.toDevice();
-        notifyListeners();
+        final EcosystemDevice device = peer.toDevice();
+        final EcosystemDevice? previous = _peers[peer.id];
+        final DeviceStatus? previousStatus = previous?.status;
+        _peers[peer.id] = device;
+        // Beacons repeat every few seconds. Only rebuild when the peer is new
+        // or something visible changed, not on every presence refresh.
+        final bool changed =
+            previous == null ||
+            previous.name != device.name ||
+            previous.platform != device.platform ||
+            previous.osVersion != device.osVersion ||
+            previous.ipAddress != device.ipAddress ||
+            previous.port != device.port ||
+            previousStatus != device.status;
+        if (changed) notifyListeners();
       case MeshPeerLost(:final String deviceId):
-        _peers.remove(deviceId);
+        // Keep the device in the list so it can show as idle or offline and
+        // still receive invitations when it returns. Drop only very old ones.
+        final EcosystemDevice? device = _peers[deviceId];
+        if (device == null) return;
+        if (DateTime.now().difference(device.lastSeen).inDays > 7) {
+          _peers.remove(deviceId);
+        }
         notifyListeners();
       case MeshPeerConnected(:final EcosystemDevice device):
         _peers[device.id] = device.copyWith(lastSeen: DateTime.now());
@@ -273,7 +309,9 @@ class EcosystemController extends ChangeNotifier {
   Future<void> renameEcosystem(String ecosystemId, String name) async {
     final Ecosystem? ecosystem = _ecosystems[ecosystemId];
     final String trimmed = name.trim();
-    if (ecosystem == null || trimmed.isEmpty || trimmed == ecosystem.name) return;
+    if (ecosystem == null || trimmed.isEmpty || trimmed == ecosystem.name) {
+      return;
+    }
     if (ecosystem.createdBy != deviceId) return;
 
     final Ecosystem updated = ecosystem.copyWith(
@@ -302,7 +340,11 @@ class EcosystemController extends ChangeNotifier {
     );
     if (alreadyPending) return false;
 
-    final Invitation invitation = _newInvitation(ecosystem, targetDeviceId, DateTime.now());
+    final Invitation invitation = _newInvitation(
+      ecosystem,
+      targetDeviceId,
+      DateTime.now(),
+    );
     _invitations.add(invitation);
     _persist();
     notifyListeners();
@@ -351,14 +393,18 @@ class EcosystemController extends ChangeNotifier {
       for (final EcosystemMember member in ecosystem.members)
         if (member.deviceId != deviceId) member.deviceId,
     ];
-    await _mesh?.broadcast(others, 'ecosystemDeleted', {'ecosystemId': ecosystemId});
+    await _mesh?.broadcast(others, 'ecosystemDeleted', {
+      'ecosystemId': ecosystemId,
+    });
     await _removeEcosystemLocal(ecosystemId);
   }
 
   // ------------------------------------------------------------ invitations
 
   Future<void> acceptInvitation(String invitationId) async {
-    final int index = _invitations.indexWhere((Invitation i) => i.id == invitationId);
+    final int index = _invitations.indexWhere(
+      (Invitation i) => i.id == invitationId,
+    );
     if (index < 0) return;
     final Invitation invitation = _invitations[index];
     if (!invitation.isIncoming || !invitation.isPending) return;
@@ -381,7 +427,9 @@ class EcosystemController extends ChangeNotifier {
     _ecosystems[ecosystem.id] = ecosystem;
     // Kept as "accepted" until the inviter confirms with a membership frame,
     // so accepting while offline still reaches them on reconnect.
-    _invitations[index] = invitation.copyWith(status: InvitationStatus.accepted);
+    _invitations[index] = invitation.copyWith(
+      status: InvitationStatus.accepted,
+    );
     _persist();
     notifyListeners();
 
@@ -389,7 +437,9 @@ class EcosystemController extends ChangeNotifier {
   }
 
   Future<void> rejectInvitation(String invitationId) async {
-    final int index = _invitations.indexWhere((Invitation i) => i.id == invitationId);
+    final int index = _invitations.indexWhere(
+      (Invitation i) => i.id == invitationId,
+    );
     if (index < 0) return;
     final Invitation invitation = _invitations[index];
     if (!invitation.isIncoming) return;
@@ -403,7 +453,9 @@ class EcosystemController extends ChangeNotifier {
   }
 
   Future<void> cancelInvitation(String invitationId) async {
-    final int index = _invitations.indexWhere((Invitation i) => i.id == invitationId);
+    final int index = _invitations.indexWhere(
+      (Invitation i) => i.id == invitationId,
+    );
     if (index < 0) return;
     final Invitation invitation = _invitations[index];
     if (invitation.isIncoming) return;
@@ -425,6 +477,16 @@ class EcosystemController extends ChangeNotifier {
   }
 
   // --------------------------------------------------------- Amethyst Table
+
+  /// Marks the table screen as visible so new messages do not count as unread.
+  void setTableVisible(String ecosystemId, bool visible) {
+    if (visible) {
+      _visibleTables.add(ecosystemId);
+      markRead(ecosystemId);
+    } else {
+      _visibleTables.remove(ecosystemId);
+    }
+  }
 
   Future<void> openTable(String ecosystemId) async {
     _unread[ecosystemId] = 0;
@@ -472,7 +534,9 @@ class EcosystemController extends ChangeNotifier {
   Future<void> sendMessage(String ecosystemId, String text) async {
     final String body = text.trim();
     final Ecosystem? ecosystem = _ecosystems[ecosystemId];
-    if (body.isEmpty || ecosystem == null || !ecosystem.contains(deviceId)) return;
+    if (body.isEmpty || ecosystem == null || !ecosystem.contains(deviceId)) {
+      return;
+    }
 
     final ChatMessage message = ChatMessage(
       id: 'msg_${Wire.randomNonce(10)}',
@@ -495,11 +559,8 @@ class EcosystemController extends ChangeNotifier {
       for (final EcosystemMember member in ecosystem.members)
         if (member.deviceId != deviceId) member.deviceId,
     ];
-    final List<String> reached = await _mesh?.broadcast(
-          recipients,
-          'msg',
-          _messageBody(message),
-        ) ??
+    final List<String> reached =
+        await _mesh?.broadcast(recipients, 'msg', _messageBody(message)) ??
         const [];
     await _setStatus(
       ecosystemId,
@@ -585,13 +646,17 @@ class EcosystemController extends ChangeNotifier {
     if (mesh == null || logs == null) return;
 
     for (final Ecosystem ecosystem in _ecosystems.values) {
-      if (!ecosystem.contains(peerId) || !ecosystem.contains(deviceId)) continue;
+      if (!ecosystem.contains(peerId) || !ecosystem.contains(deviceId)) {
+        continue;
+      }
       List<ChatMessage> messages = _messages[ecosystem.id] ?? const [];
       if (messages.isEmpty) {
         messages = await logs.loadLatest(ecosystem.id, mineDeviceId: deviceId);
       }
       for (final ChatMessage message in messages) {
-        if (!message.mine || message.status == MessageStatus.delivered) continue;
+        if (!message.mine || message.status == MessageStatus.delivered) {
+          continue;
+        }
         await mesh.send(peerId, 'msg', _messageBody(message));
       }
     }
@@ -630,7 +695,7 @@ class EcosystemController extends ChangeNotifier {
         case 'msg':
           await _onMessage(fromDeviceId, frame);
         case 'ack':
-          await _onAck(frame);
+          await _onAck(fromDeviceId, frame);
         default:
           return;
       }
@@ -664,7 +729,8 @@ class EcosystemController extends ChangeNotifier {
     );
     if (duplicate) return;
 
-    final List<Map<String, Object?>> members = frame.objectList('members') ?? const [];
+    final List<Map<String, Object?>> members =
+        frame.objectList('members') ?? const [];
     final Invitation invitation = Invitation(
       id: invitationId,
       ecosystemId: ecosystemId,
@@ -686,6 +752,9 @@ class EcosystemController extends ChangeNotifier {
       createdBy: frame.string('createdBy'),
     );
     _invitations.add(invitation);
+    if (_notificationsEnabled) {
+      _notice = 'New invitation to $name from ${invitation.fromDeviceName}';
+    }
     _persist();
     notifyListeners();
   }
@@ -699,10 +768,6 @@ class EcosystemController extends ChangeNotifier {
     final Ecosystem? ecosystem = _ecosystems[ecosystemId];
     if (ecosystem == null || !ecosystem.contains(deviceId)) return;
 
-    final int inviteIndex =
-        _invitations.indexWhere((Invitation i) => i.id == invitationId);
-    if (inviteIndex >= 0) _invitations.removeAt(inviteIndex);
-
     final EcosystemMember accepting = memberJson == null || memberJson.isEmpty
         ? EcosystemMember(
             deviceId: fromDeviceId,
@@ -712,7 +777,13 @@ class EcosystemController extends ChangeNotifier {
           )
         : EcosystemMember.fromJson(memberJson);
 
+    // A member may only accept as itself. Check before consuming the invite.
     if (accepting.deviceId != fromDeviceId) return;
+
+    final int inviteIndex = _invitations.indexWhere(
+      (Invitation i) => i.id == invitationId,
+    );
+    if (inviteIndex >= 0) _invitations.removeAt(inviteIndex);
 
     if (!ecosystem.contains(fromDeviceId)) {
       final Ecosystem updated = ecosystem.withMembership(
@@ -760,7 +831,14 @@ class EcosystemController extends ChangeNotifier {
     if (local == null) return;
     // Only a current member may change an ecosystem, and it may not use a
     // membership snapshot to add itself.
-    if (!local.contains(fromDeviceId) || !incoming.contains(fromDeviceId)) return;
+    if (!local.contains(fromDeviceId) || !incoming.contains(fromDeviceId)) {
+      return;
+    }
+    // Immutable fields and the creator's name are never taken from a peer.
+    if (incoming.createdBy != local.createdBy ||
+        incoming.createdAt != local.createdAt) {
+      return;
+    }
 
     if (!incoming.contains(deviceId)) {
       await _removeEcosystemLocal(incoming.id);
@@ -768,7 +846,18 @@ class EcosystemController extends ChangeNotifier {
     }
     if (incoming.revision < local.revision) return;
 
-    _ecosystems[incoming.id] = incoming;
+    // Only the creator may rename an ecosystem; other members can still sync
+    // membership with a higher revision.
+    final Ecosystem accepted = fromDeviceId == local.createdBy
+        ? incoming
+        : incoming.copyWith(name: local.name);
+    if (accepted.revision == local.revision &&
+        accepted.name == local.name &&
+        _sameMembers(accepted.members, local.members)) {
+      return;
+    }
+
+    _ecosystems[incoming.id] = accepted;
     _invitations.removeWhere(
       (Invitation invitation) =>
           invitation.isIncoming &&
@@ -808,7 +897,10 @@ class EcosystemController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _onEcosystemDeleted(String fromDeviceId, IncomingFrame frame) async {
+  Future<void> _onEcosystemDeleted(
+    String fromDeviceId,
+    IncomingFrame frame,
+  ) async {
     final String? ecosystemId = frame.string('ecosystemId');
     if (ecosystemId == null) return;
     final Ecosystem? ecosystem = _ecosystems[ecosystemId];
@@ -831,7 +923,8 @@ class EcosystemController extends ChangeNotifier {
         id: messageId,
         ecosystemId: ecosystemId,
         senderId: fromDeviceId,
-        senderName: frame.string('senderName') ??
+        senderName:
+            frame.string('senderName') ??
             _peers[fromDeviceId]?.name ??
             'Nearby device',
         createdAt: DateTime.fromMillisecondsSinceEpoch(
@@ -849,7 +942,12 @@ class EcosystemController extends ChangeNotifier {
       if (cached != null) {
         _messages[ecosystemId] = [...cached, message];
       }
-      _unread[ecosystemId] = (_unread[ecosystemId] ?? 0) + 1;
+      if (!_visibleTables.contains(ecosystemId)) {
+        _unread[ecosystemId] = (_unread[ecosystemId] ?? 0) + 1;
+      }
+      if (_notificationsEnabled) {
+        _notice = 'New message in ${ecosystem.name}';
+      }
       notifyListeners();
     }
 
@@ -859,17 +957,34 @@ class EcosystemController extends ChangeNotifier {
     });
   }
 
-  Future<void> _onAck(IncomingFrame frame) async {
+  Future<void> _onAck(String fromDeviceId, IncomingFrame frame) async {
     final String? ecosystemId = frame.string('ecosystemId');
     final Object? ids = frame.body['messageIds'];
     if (ecosystemId == null || ids is! List) return;
+    // Only a member may acknowledge, and only messages sent from this device.
+    final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+    if (ecosystem == null || !ecosystem.contains(fromDeviceId)) return;
+    final List<ChatMessage>? messages = _messages[ecosystemId];
+    if (messages == null) return;
     for (final Object? id in ids) {
       if (id is! String) continue;
+      final int index = messages.indexWhere((ChatMessage m) => m.id == id);
+      if (index < 0 || !messages[index].mine) continue;
       await _setStatus(ecosystemId, id, MessageStatus.delivered);
     }
   }
 
   // ---------------------------------------------------------------- helpers
+
+  static bool _sameMembers(List<EcosystemMember> a, List<EcosystemMember> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i].deviceId != b[i].deviceId || a[i].name != b[i].name) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   EcosystemMember _selfMember(DateTime now) => EcosystemMember(
     deviceId: deviceId,
@@ -909,7 +1024,9 @@ class EcosystemController extends ChangeNotifier {
     'expiresAt': invitation.expiresAt.millisecondsSinceEpoch,
     'ecosystemCreatedAt': invitation.ecosystemCreatedAt?.millisecondsSinceEpoch,
     'createdBy': invitation.createdBy,
-    'members': [for (final EcosystemMember member in invitation.members) member.toJson()],
+    'members': [
+      for (final EcosystemMember member in invitation.members) member.toJson(),
+    ],
   };
 
   Map<String, Object?> _messageBody(ChatMessage message) => {
@@ -921,7 +1038,10 @@ class EcosystemController extends ChangeNotifier {
     'senderName': message.senderName,
   };
 
-  Future<void> _removeEcosystemLocal(String ecosystemId, {bool deleteHistory = true}) async {
+  Future<void> _removeEcosystemLocal(
+    String ecosystemId, {
+    bool deleteHistory = true,
+  }) async {
     _ecosystems.remove(ecosystemId);
     _messages.remove(ecosystemId);
     _unread.remove(ecosystemId);
@@ -992,16 +1112,16 @@ class EcosystemScope extends InheritedNotifier<EcosystemController> {
   }) : super(notifier: controller);
 
   static EcosystemController of(BuildContext context) {
-    final EcosystemScope? scope =
-        context.dependOnInheritedWidgetOfExactType<EcosystemScope>();
+    final EcosystemScope? scope = context
+        .dependOnInheritedWidgetOfExactType<EcosystemScope>();
     assert(scope?.notifier != null, 'No EcosystemScope above this widget.');
     return scope!.notifier!;
   }
 
   /// Reads the controller without subscribing to rebuilds.
   static EcosystemController read(BuildContext context) {
-    final EcosystemScope? scope =
-        context.getInheritedWidgetOfExactType<EcosystemScope>();
+    final EcosystemScope? scope = context
+        .getInheritedWidgetOfExactType<EcosystemScope>();
     assert(scope?.notifier != null, 'No EcosystemScope above this widget.');
     return scope!.notifier!;
   }

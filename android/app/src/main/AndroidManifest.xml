@@ -1,11 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Local network only. Discovery uses a UDP broadcast on port 45231 and
          authenticated TCP connections in both directions; nothing leaves the
-         LAN and no account or cloud service is involved. -->
+         LAN and no account or cloud service is involved. Raw sockets need
+         only INTERNET; no Wi-Fi state or multicast lock is used. -->
     <uses-permission android:name="android.permission.INTERNET"/>
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
-    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
 
     <application
         android:label="AmethystEcos"

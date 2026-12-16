@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/constants/app_info.dart';
@@ -10,11 +11,7 @@ import 'state/ecosystem_controller.dart';
 
 /// Root widget: owns the controller, the theme and the launch flow.
 class AmethystEcosApp extends StatefulWidget {
-  const AmethystEcosApp({
-    super.key,
-    this.enableSplash = true,
-    this.controller,
-  });
+  const AmethystEcosApp({super.key, this.enableSplash = true, this.controller});
 
   /// Set to false in tests to jump straight to the shell.
   final bool enableSplash;
@@ -40,8 +37,12 @@ class _AmethystEcosAppState extends State<AmethystEcosApp> {
   }
 
   void _onLifecycle(AppLifecycleState state) {
-    // Discovery pauses in the background; it restarts when the app is visible.
-    unawaited(_controller.setActive(state == AppLifecycleState.resumed));
+    // Discovery pauses only when the app is really hidden. On desktop,
+    // `inactive` just means another window has focus; the app is still visible.
+    final bool active =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    unawaited(_controller.setActive(active));
   }
 
   @override
@@ -59,6 +60,24 @@ class _AmethystEcosAppState extends State<AmethystEcosApp> {
         title: AppInfo.name,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.dark(),
+        builder: (context, child) => ListenableBuilder(
+          listenable: _controller,
+          builder: (context, _) => AnnotatedRegion<SystemUiOverlayStyle>(
+            value: const SystemUiOverlayStyle(
+              statusBarColor: Colors.transparent,
+              statusBarIconBrightness: Brightness.light,
+              statusBarBrightness: Brightness.dark,
+              systemNavigationBarColor: Colors.transparent,
+              systemNavigationBarIconBrightness: Brightness.light,
+              systemNavigationBarDividerColor: Colors.transparent,
+            ),
+            child: MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(disableAnimations: !_controller.motionEnabled),
+              child: child!,
+            ),
+          ),
+        ),
         home: widget.enableSplash ? const SplashGate() : const AppShell(),
       ),
     );

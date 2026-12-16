@@ -73,32 +73,44 @@ class EcosystemsPage extends StatelessWidget {
         _ThisDeviceCard(controller: controller, onOpenDevices: onOpenDevices),
         if (invitations.isNotEmpty) ...[
           const SizedBox(height: 18),
-          _InvitationPreview(invitation: invitations.first, total: invitations.length),
+          _InvitationPreview(
+            invitation: invitations.first,
+            total: invitations.length,
+          ),
         ],
         const SizedBox(height: 24),
-        Row(
-          children: [
-            Flexible(
-              child: Text(
-                'Your ecosystems',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: text.titleLarge,
-              ),
-            ),
-            const Spacer(),
-            if (ecosystems.isNotEmpty)
-              Text(
-                'Each one has its own Amethyst Table',
-                style: text.bodySmall?.copyWith(fontSize: 11.5),
-              ),
-          ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final bool showHint =
+                ecosystems.isNotEmpty && constraints.maxWidth >= 560;
+            return Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Your ecosystems',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleLarge,
+                  ),
+                ),
+                if (showHint) ...[
+                  const SizedBox(width: 12),
+                  Text(
+                    'Each one has its own Amethyst Table',
+                    style: text.bodySmall?.copyWith(fontSize: 11.5),
+                  ),
+                ],
+              ],
+            );
+          },
         ),
         const SizedBox(height: 14),
         if (ecosystems.isEmpty)
           _EmptyEcosystems(
             onCreate: () async {
-              final Ecosystem? created = await showCreateEcosystemSheet(context);
+              final Ecosystem? created = await showCreateEcosystemSheet(
+                context,
+              );
               if (created != null && context.mounted) {
                 await openEcosystem(context, created.id);
               }
@@ -173,7 +185,9 @@ class _EcosystemCard extends StatelessWidget {
                     end: Alignment.bottomRight,
                     colors: [Color(0x33B98BFF), Color(0x154A2792)],
                   ),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
                 ),
                 child: const Center(child: AmethystShard(size: 26)),
               ),
@@ -204,7 +218,10 @@ class _EcosystemCard extends StatelessWidget {
               ),
               if (unread > 0)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: AmethystColors.bloom,
                     borderRadius: BorderRadius.circular(999),
@@ -221,19 +238,17 @@ class _EcosystemCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          Row(
-            children: [
-              _MemberStack(
-                members: ecosystem.members,
-                onlineIds: {
-                  for (final EcosystemMember member in ecosystem.members)
-                    if (member.deviceId == controller.deviceId ||
-                        controller.deviceFor(member.deviceId)?.isOnline == true)
-                      member.deviceId,
-                },
-              ),
-              const Spacer(),
-            ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _MemberStack(
+              members: ecosystem.members,
+              onlineIds: {
+                for (final EcosystemMember member in ecosystem.members)
+                  if (member.deviceId == controller.deviceId ||
+                      controller.deviceFor(member.deviceId)?.isOnline == true)
+                    member.deviceId,
+              },
+            ),
           ),
           const SizedBox(height: 16),
           Row(
@@ -309,11 +324,16 @@ class _MemberStack extends StatelessWidget {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: AmethystColors.surfaceHigh,
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
                 ),
                 child: Text(
                   '+${members.length - 4}',
-                  style: const TextStyle(fontSize: 9.5, color: AmethystColors.textSecondary),
+                  style: const TextStyle(
+                    fontSize: 9.5,
+                    color: AmethystColors.textSecondary,
+                  ),
                 ),
               ),
             ),
@@ -347,7 +367,11 @@ class _InvitationPreview extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
               color: AmethystColors.bloom.withValues(alpha: 0.16),
             ),
-            child: const Icon(Icons.mark_email_unread_rounded, size: 19, color: AmethystColors.bloom),
+            child: const Icon(
+              Icons.mark_email_unread_rounded,
+              size: 19,
+              color: AmethystColors.bloom,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -355,10 +379,15 @@ class _InvitationPreview extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  total == 1 ? 'Invitation to ${invitation.ecosystemName}' : '$total invitations waiting',
+                  total == 1
+                      ? 'Invitation to ${invitation.ecosystemName}'
+                      : '$total invitations waiting',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: text.titleSmall?.copyWith(fontSize: 13.5, color: AmethystColors.textPrimary),
+                  style: text.titleSmall?.copyWith(
+                    fontSize: 13.5,
+                    color: AmethystColors.textPrimary,
+                  ),
                 ),
                 Text(
                   'From ${invitation.fromDeviceName} · ${Format.remaining(invitation.expiresAt)}',
@@ -378,7 +407,11 @@ class _InvitationPreview extends StatelessWidget {
           const SizedBox(width: 6),
           IconButton(
             tooltip: 'Decline',
-            icon: const Icon(Icons.close_rounded, size: 17, color: AmethystColors.textMuted),
+            icon: const Icon(
+              Icons.close_rounded,
+              size: 17,
+              color: AmethystColors.textMuted,
+            ),
             onPressed: () => controller.rejectInvitation(invitation.id),
           ),
         ],
@@ -412,7 +445,9 @@ class _ThisDeviceCard extends StatelessWidget {
                   gradient: const LinearGradient(
                     colors: [Color(0x33B98BFF), Color(0x124A2792)],
                   ),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.12),
+                  ),
                 ),
                 child: Icon(
                   controller.devicePlatform.icon,
@@ -516,7 +551,10 @@ class _EmptyEcosystems extends StatelessWidget {
         children: [
           const AmethystShard(size: 64),
           const SizedBox(height: 16),
-          Text('No ecosystems yet', style: text.titleLarge?.copyWith(fontSize: 20)),
+          Text(
+            'No ecosystems yet',
+            style: text.titleLarge?.copyWith(fontSize: 20),
+          ),
           const SizedBox(height: 6),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 360),
@@ -590,7 +628,10 @@ class _Banner extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: text.titleSmall?.copyWith(fontSize: 12.5, color: color),
+                  style: text.titleSmall?.copyWith(
+                    fontSize: 12.5,
+                    color: color,
+                  ),
                 ),
                 Text(body, style: text.bodySmall?.copyWith(fontSize: 11.5)),
               ],

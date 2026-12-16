@@ -56,8 +56,9 @@ void main() {
     b = await start(dirB);
 
     // The device with the smaller ID always initiates, so connect that side.
-    final EcosystemController dialer =
-        a.deviceId.compareTo(b.deviceId) < 0 ? a : b;
+    final EcosystemController dialer = a.deviceId.compareTo(b.deviceId) < 0
+        ? a
+        : b;
     final EcosystemController listener = identical(dialer, a) ? b : a;
     final LanMesh dialerMesh = meshes[dialer.deviceId]!;
     final int? port = meshes[listener.deviceId]?.port;

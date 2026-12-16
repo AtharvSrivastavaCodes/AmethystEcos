@@ -31,7 +31,10 @@ abstract final class Wire {
 
   static String randomNonce([int bytes = 12]) {
     final Random random = Random.secure();
-    final List<int> data = List<int>.generate(bytes, (_) => random.nextInt(256));
+    final List<int> data = List<int>.generate(
+      bytes,
+      (_) => random.nextInt(256),
+    );
     return base64UrlEncode(data).replaceAll('=', '');
   }
 
@@ -99,7 +102,13 @@ class DeviceCrypto {
     required String nonce,
     required Object? body,
   }) async {
-    final String signed = Wire.canonical(type, deviceId, timestampMs, nonce, body);
+    final String signed = Wire.canonical(
+      type,
+      deviceId,
+      timestampMs,
+      nonce,
+      body,
+    );
     return Wire.encodeFrame({
       't': type,
       'f': deviceId,
@@ -120,10 +129,7 @@ class DeviceCrypto {
         utf8.encode(message),
         signature: Signature(
           base64Decode(signatureBase64),
-          publicKey: SimplePublicKey(
-            publicKeyBytes,
-            type: KeyPairType.ed25519,
-          ),
+          publicKey: SimplePublicKey(publicKeyBytes, type: KeyPairType.ed25519),
         ),
       );
     } on Object {
@@ -214,7 +220,10 @@ Future<IncomingFrame?> verifyIncomingFrame({
   final Object? body = raw['b'];
   final Object? signature = raw['s'];
 
-  if (type is! String || from is! String || nonce is! String || signature is! String) {
+  if (type is! String ||
+      from is! String ||
+      nonce is! String ||
+      signature is! String) {
     return null;
   }
   if (timestamp is! int || body is! Map) {
@@ -223,7 +232,8 @@ Future<IncomingFrame?> verifyIncomingFrame({
 
   final DateTime current = now ?? DateTime.now();
   final DateTime sentAt = DateTime.fromMillisecondsSinceEpoch(timestamp);
-  if (current.difference(sentAt).abs() > const Duration(seconds: Wire.clockSkewSeconds)) {
+  if (current.difference(sentAt).abs() >
+      const Duration(seconds: Wire.clockSkewSeconds)) {
     return null;
   }
 

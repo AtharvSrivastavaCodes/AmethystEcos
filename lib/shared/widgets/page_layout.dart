@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_colors.dart';
 
 /// Scrollable page body with a centred maximum width and consistent padding.
-class PageLayout extends StatelessWidget {
+class PageLayout extends StatefulWidget {
   const PageLayout({
     super.key,
     required this.header,
@@ -18,11 +18,30 @@ class PageLayout extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
 
   @override
+  State<PageLayout> createState() => _PageLayoutState();
+}
+
+class _PageLayoutState extends State<PageLayout> {
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final bool compact = MediaQuery.sizeOf(context).width < 640;
+    final Size size = MediaQuery.sizeOf(context);
+    final bool compact = size.width < 640;
+    final bool showThumb = size.width >= 900;
     return Scrollbar(
+      controller: _scroll,
+      thumbVisibility: showThumb,
       child: SingleChildScrollView(
-        padding: padding ??
+        controller: _scroll,
+        padding:
+            widget.padding ??
             EdgeInsets.fromLTRB(
               compact ? 18 : 36,
               compact ? 22 : 32,
@@ -31,13 +50,13 @@ class PageLayout extends StatelessWidget {
             ),
         child: Center(
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxWidth),
+            constraints: BoxConstraints(maxWidth: widget.maxWidth),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                header,
+                widget.header,
                 SizedBox(height: compact ? 22 : 30),
-                ...children,
+                ...widget.children,
               ],
             ),
           ),
@@ -49,7 +68,10 @@ class PageLayout extends StatelessWidget {
 
 /// A thin divider line with an amethyst gradient.
 class GlowDivider extends StatelessWidget {
-  const GlowDivider({super.key, this.margin = const EdgeInsets.symmetric(vertical: 18)});
+  const GlowDivider({
+    super.key,
+    this.margin = const EdgeInsets.symmetric(vertical: 18),
+  });
 
   final EdgeInsetsGeometry margin;
 

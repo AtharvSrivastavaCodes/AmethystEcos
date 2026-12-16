@@ -45,16 +45,18 @@ abstract final class IdentityService {
       final Map<String, Object?> data = await _read(file);
       final Object? seed = data['seed'];
       if (seed is List && seed.isNotEmpty) {
-        final DeviceCrypto crypto = await DeviceCrypto.fromSeed(
-          [for (final Object? byte in seed) (byte as num).toInt()],
-        );
+        final DeviceCrypto crypto = await DeviceCrypto.fromSeed([
+          for (final Object? byte in seed) (byte as num).toInt(),
+        ]);
         final String? storedId = data['deviceId'] as String?;
         // A tampered or truncated key must not silently change identity.
         if (storedId == null || storedId == crypto.deviceId) {
           return LocalIdentity(
             crypto: crypto,
             name: (data['name'] as String?) ?? defaultDeviceName(),
-            platform: AppPlatformInfo.fromStorageKey(data['platform'] as String?),
+            platform: AppPlatformInfo.fromStorageKey(
+              data['platform'] as String?,
+            ),
             osVersion: (data['osVersion'] as String?) ?? _osVersion(),
             createdAt: DateTime.fromMillisecondsSinceEpoch(
               (data['createdAt'] as num?)?.toInt() ??

@@ -24,7 +24,10 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  Future<void> pumpApp(WidgetTester tester, {Size size = const Size(1440, 1000)}) async {
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    Size size = const Size(1440, 1000),
+  }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -35,7 +38,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 700));
   }
 
-  testWidgets('starts on ecosystems and walks every destination', (tester) async {
+  testWidgets('starts on ecosystems and walks every destination', (
+    tester,
+  ) async {
     await pumpApp(tester);
 
     expect(find.text('No ecosystems yet'), findsOneWidget);
@@ -67,6 +72,45 @@ void main() {
     await pumpApp(tester);
     expect(find.text('Violet Nexus'), findsOneWidget);
     expect(find.text('Open Amethyst Table'), findsOneWidget);
+  });
+
+  testWidgets('an ecosystem card lays out without overflow on a small phone', (
+    tester,
+  ) async {
+    await controller.createEcosystem(
+      name: 'Violet Nexus Lab',
+      deviceIds: const [],
+    );
+    await pumpApp(tester, size: const Size(360, 780));
+
+    expect(find.text('Violet Nexus Lab'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('create ecosystem button enables after typing a name', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+
+    await tester.tap(find.text('New ecosystem'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    final Finder field = find.byType(TextField);
+    expect(field, findsOneWidget);
+    await tester.enterText(field, 'Midnight Grove');
+    await tester.pump();
+
+    await tester.tap(find.text('Create ecosystem').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+
+    expect(
+      controller.ecosystems.any(
+        (ecosystem) => ecosystem.name == 'Midnight Grove',
+      ),
+      isTrue,
+    );
   });
 
   testWidgets('every destination lays out on a small phone', (tester) async {

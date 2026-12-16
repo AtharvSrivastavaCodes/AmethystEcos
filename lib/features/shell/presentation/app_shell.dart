@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/constants/app_info.dart';
@@ -22,8 +23,16 @@ class ShellDestination {
 
 const List<ShellDestination> shellDestinations = [
   ShellDestination('Ecosystems', Icons.diamond_outlined, Icons.diamond_rounded),
-  ShellDestination('Devices', Icons.devices_other_outlined, Icons.devices_other_rounded),
-  ShellDestination('Invitations', Icons.mark_email_unread_outlined, Icons.mark_email_unread_rounded),
+  ShellDestination(
+    'Devices',
+    Icons.devices_other_outlined,
+    Icons.devices_other_rounded,
+  ),
+  ShellDestination(
+    'Invitations',
+    Icons.mark_email_unread_outlined,
+    Icons.mark_email_unread_rounded,
+  ),
   ShellDestination('Settings', Icons.tune_outlined, Icons.tune_rounded),
 ];
 
@@ -57,6 +66,9 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     final EcosystemController controller = EcosystemScope.of(context);
     final bool wide = MediaQuery.sizeOf(context).width >= 900;
+    final Duration switchDuration = controller.motionEnabled
+        ? const Duration(milliseconds: 420)
+        : Duration.zero;
 
     return AmethystBackdrop(
       animate: controller.motionEnabled,
@@ -68,7 +80,7 @@ class _AppShellState extends State<AppShell> {
               if (wide) _SideRail(index: _index, onSelect: _select),
               Expanded(
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 420),
+                  duration: switchDuration,
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
                   transitionBuilder: (child, animation) {
@@ -187,6 +199,7 @@ class _RailItem extends StatefulWidget {
 
 class _RailItemState extends State<_RailItem> {
   bool _hovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -195,71 +208,95 @@ class _RailItemState extends State<_RailItem> {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            color: active
-                ? AmethystColors.amethyst.withValues(alpha: 0.16)
-                : _hovered
-                ? Colors.white.withValues(alpha: 0.05)
-                : Colors.transparent,
-            border: Border.all(
-              color: active
-                  ? AmethystColors.amethyst.withValues(alpha: 0.32)
-                  : Colors.transparent,
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                active ? widget.destination.selectedIcon : widget.destination.icon,
-                size: 20,
+      child: Focus(
+        canRequestFocus: true,
+        onFocusChange: (bool value) => setState(() => _focused = value),
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.space)) {
+            widget.onTap();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Semantics(
+          button: true,
+          selected: active,
+          label: widget.destination.label,
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
                 color: active
-                    ? AmethystColors.amethystLight
-                    : AmethystColors.textSecondary,
+                    ? AmethystColors.amethyst.withValues(alpha: 0.16)
+                    : _hovered
+                    ? Colors.white.withValues(alpha: 0.05)
+                    : Colors.transparent,
+                border: Border.all(
+                  color: active
+                      ? AmethystColors.amethyst.withValues(alpha: 0.32)
+                      : _focused
+                      ? AmethystColors.amethyst.withValues(alpha: 0.45)
+                      : Colors.transparent,
+                ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  widget.destination.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              child: Row(
+                children: [
+                  Icon(
+                    active
+                        ? widget.destination.selectedIcon
+                        : widget.destination.icon,
+                    size: 20,
                     color: active
-                        ? AmethystColors.textPrimary
+                        ? AmethystColors.amethystLight
                         : AmethystColors.textSecondary,
                   ),
-                ),
-              ),
-              if (widget.destination.label == 'Invitations')
-                _InvitationBadge(
-                  count: EcosystemScope.of(context).pendingInvitationCount,
-                ),
-              AnimatedOpacity(
-                duration: const Duration(milliseconds: 200),
-                opacity: active ? 1 : 0,
-                child: Container(
-                  width: 4,
-                  height: 16,
-                  decoration: BoxDecoration(
-                    color: AmethystColors.amethyst,
-                    borderRadius: BorderRadius.circular(99),
-                    boxShadow: [
-                      BoxShadow(
-                        color: AmethystColors.amethyst.withValues(alpha: 0.8),
-                        blurRadius: 8,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      widget.destination.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                        color: active
+                            ? AmethystColors.textPrimary
+                            : AmethystColors.textSecondary,
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                  if (widget.destination.label == 'Invitations')
+                    _InvitationBadge(
+                      count: EcosystemScope.of(context).pendingInvitationCount,
+                    ),
+                  AnimatedOpacity(
+                    duration: const Duration(milliseconds: 200),
+                    opacity: active ? 1 : 0,
+                    child: Container(
+                      width: 4,
+                      height: 16,
+                      decoration: BoxDecoration(
+                        color: AmethystColors.amethyst,
+                        borderRadius: BorderRadius.circular(99),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AmethystColors.amethyst.withValues(
+                              alpha: 0.8,
+                            ),
+                            blurRadius: 8,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -292,7 +329,11 @@ class _NetworkMiniCard extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.wifi_tethering_rounded, size: 18, color: AmethystColors.amethystLight),
+          const Icon(
+            Icons.wifi_tethering_rounded,
+            size: 18,
+            color: AmethystColors.amethystLight,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -388,7 +429,7 @@ class _BottomBar extends StatelessWidget {
   }
 }
 
-class _BottomItem extends StatelessWidget {
+class _BottomItem extends StatefulWidget {
   const _BottomItem({
     required this.destination,
     required this.selected,
@@ -400,51 +441,93 @@ class _BottomItem extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_BottomItem> createState() => _BottomItemState();
+}
+
+class _BottomItemState extends State<_BottomItem> {
+  bool _focused = false;
+
+  @override
   Widget build(BuildContext context) {
+    final ShellDestination destination = widget.destination;
+    final bool selected = widget.selected;
+    final int pending = destination.label == 'Invitations'
+        ? EcosystemScope.of(context).pendingInvitationCount
+        : 0;
+
     return Expanded(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                color: selected
-                    ? AmethystColors.amethyst.withValues(alpha: 0.18)
-                    : Colors.transparent,
-              ),
-              child: Icon(
-                selected ? destination.selectedIcon : destination.icon,
-                size: 21,
-                color: selected
-                    ? AmethystColors.amethystLight
-                    : AmethystColors.textMuted,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              destination.label,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: selected
-                    ? AmethystColors.textPrimary
-                    : AmethystColors.textMuted,
-              ),
-            ),
-            if (destination.label == 'Invitations' &&
-                EcosystemScope.of(context).pendingInvitationCount > 0)
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: _InvitationBadge(
-                  count: EcosystemScope.of(context).pendingInvitationCount,
+      child: Focus(
+        canRequestFocus: true,
+        onFocusChange: (bool value) => setState(() => _focused = value),
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.space)) {
+            widget.onTap();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Semantics(
+          button: true,
+          selected: selected,
+          label: destination.label,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: selected
+                            ? AmethystColors.amethyst.withValues(alpha: 0.18)
+                            : Colors.transparent,
+                        border: Border.all(
+                          color: _focused
+                              ? AmethystColors.amethyst.withValues(alpha: 0.55)
+                              : Colors.transparent,
+                        ),
+                      ),
+                      child: Icon(
+                        selected ? destination.selectedIcon : destination.icon,
+                        size: 21,
+                        color: selected
+                            ? AmethystColors.amethystLight
+                            : AmethystColors.textMuted,
+                      ),
+                    ),
+                    if (pending > 0)
+                      Positioned(
+                        right: -4,
+                        top: -4,
+                        child: _InvitationBadge(count: pending),
+                      ),
+                  ],
                 ),
-              ),
-          ],
+                const SizedBox(height: 4),
+                Text(
+                  destination.label,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected
+                        ? AmethystColors.textPrimary
+                        : AmethystColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

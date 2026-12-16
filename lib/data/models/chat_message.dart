@@ -60,7 +60,10 @@ class ChatMessage {
     'status': status.name,
   };
 
-  factory ChatMessage.fromJson(Map<String, Object?> json, {String? mineDeviceId}) {
+  factory ChatMessage.fromJson(
+    Map<String, Object?> json, {
+    String? mineDeviceId,
+  }) {
     final String senderId = (json['senderId'] as String?) ?? '';
     return ChatMessage(
       id: json['id']! as String,

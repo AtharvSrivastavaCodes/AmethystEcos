@@ -103,7 +103,8 @@ class Invitation {
       members: List<EcosystemMember>.unmodifiable([
         if (members is List)
           for (final Object? item in members)
-            if (item is Map) EcosystemMember.fromJson(Map<String, Object?>.from(item)),
+            if (item is Map)
+              EcosystemMember.fromJson(Map<String, Object?>.from(item)),
       ]),
       revision: (json['revision'] as num?)?.toInt() ?? 1,
       ecosystemCreatedAt: switch (json['ecosystemCreatedAt']) {

@@ -88,9 +88,7 @@ class _SplashScreenState extends State<SplashScreen>
                     borderRadius: BorderRadius.circular(99),
                     child: Stack(
                       children: [
-                        ColoredBox(
-                          color: Colors.white.withValues(alpha: 0.08),
-                        ),
+                        ColoredBox(color: Colors.white.withValues(alpha: 0.08)),
                         FractionallySizedBox(
                           widthFactor: Curves.easeInOut.transform(
                             _controller.value,

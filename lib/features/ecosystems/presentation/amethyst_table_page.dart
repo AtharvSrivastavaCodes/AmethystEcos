@@ -37,7 +37,10 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
     if (_opened) return;
     _opened = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _controller?.openTable(widget.ecosystemId);
+      final EcosystemController? controller = _controller;
+      if (controller == null) return;
+      controller.setTableVisible(widget.ecosystemId, true);
+      await controller.openTable(widget.ecosystemId);
       if (mounted) _jumpToBottom();
     });
   }
@@ -50,6 +53,7 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
 
   @override
   void dispose() {
+    _controller?.setTableVisible(widget.ecosystemId, false);
     _scroll.dispose();
     _composer.dispose();
     super.dispose();
@@ -63,8 +67,17 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
       return;
     }
     _loadingOlder = true;
+    final double extentBefore = _scroll.position.maxScrollExtent;
     controller.loadOlder(widget.ecosystemId).whenComplete(() {
       _loadingOlder = false;
+      if (!mounted) return;
+      // Prepending older messages grows the list upwards; keep the reader's
+      // place instead of jumping back to the beginning.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_scroll.hasClients) return;
+        final double delta = _scroll.position.maxScrollExtent - extentBefore;
+        if (delta > 0) _scroll.jumpTo(_scroll.position.pixels + delta);
+      });
     });
   }
 
@@ -146,7 +159,8 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
 
     if (messages.length != _lastCount) {
       final bool added = messages.length > _lastCount;
-      final bool nearBottom = !_scroll.hasClients ||
+      final bool nearBottom =
+          !_scroll.hasClients ||
           _scroll.position.maxScrollExtent - _scroll.position.pixels < 160;
       _lastCount = messages.length;
       if (added && nearBottom) {
@@ -158,7 +172,10 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
       return const Center(
         child: SizedBox.square(
           dimension: 26,
-          child: CircularProgressIndicator(strokeWidth: 2, color: AmethystColors.amethystLight),
+          child: CircularProgressIndicator(
+            strokeWidth: 2,
+            color: AmethystColors.amethystLight,
+          ),
         ),
       );
     }
@@ -180,13 +197,16 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
                       padding: const EdgeInsets.only(bottom: 10),
                       child: Center(
                         child: Text(
-                          _loadingOlder ? 'Loading earlier messages…' : 'Scroll up for earlier messages',
+                          _loadingOlder
+                              ? 'Loading earlier messages…'
+                              : 'Scroll up for earlier messages',
                           style: text.bodySmall?.copyWith(fontSize: 10.5),
                         ),
                       ),
                     );
                   }
-                  final ChatMessage message = messages[canLoadOlder ? index - 1 : index];
+                  final ChatMessage message =
+                      messages[canLoadOlder ? index - 1 : index];
                   return _MessageBubble(message: message);
                 },
               ),
@@ -226,7 +246,10 @@ class _TableHeader extends StatelessWidget {
           IconButton(
             tooltip: 'Back',
             onPressed: () => Navigator.of(context).maybePop(),
-            icon: const Icon(Icons.arrow_back_rounded, color: AmethystColors.textSecondary),
+            icon: const Icon(
+              Icons.arrow_back_rounded,
+              color: AmethystColors.textSecondary,
+            ),
           ),
           const AmethystShard(size: 30),
           const SizedBox(width: 10),
@@ -235,7 +258,9 @@ class _TableHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  ecosystem == null ? 'Amethyst Table' : '${ecosystem!.name} Table',
+                  ecosystem == null
+                      ? 'Amethyst Table'
+                      : '${ecosystem!.name} Table',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: text.titleMedium?.copyWith(
@@ -253,23 +278,30 @@ class _TableHeader extends StatelessWidget {
               ],
             ),
           ),
-          if (ecosystem != null)
-            StatusChip(
-              label: controller.isConnected(ecosystem!.createdBy) ||
-                      ecosystem!.members.any(
-                        (EcosystemMember member) =>
-                            member.deviceId != controller.deviceId &&
-                            controller.isConnected(member.deviceId),
-                      )
-                  ? 'Connected'
-                  : 'Local',
-              color: controller.isScanning
-                  ? AmethystColors.glint
-                  : AmethystColors.amethystLight,
-              pulse: controller.isScanning,
-            ),
+          if (ecosystem != null) _ConnectedChip(ecosystem: ecosystem!),
         ],
       ),
+    );
+  }
+}
+
+class _ConnectedChip extends StatelessWidget {
+  const _ConnectedChip({required this.ecosystem});
+
+  final Ecosystem ecosystem;
+
+  @override
+  Widget build(BuildContext context) {
+    final EcosystemController controller = EcosystemScope.of(context);
+    final bool connected = ecosystem.members.any(
+      (EcosystemMember member) =>
+          member.deviceId != controller.deviceId &&
+          controller.isConnected(member.deviceId),
+    );
+    return StatusChip(
+      label: connected ? 'Connected' : 'Local',
+      color: connected ? AmethystColors.success : AmethystColors.amethystLight,
+      pulse: connected,
     );
   }
 }
@@ -287,8 +319,9 @@ class _MessageBubble extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(
-        crossAxisAlignment:
-            mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        crossAxisAlignment: mine
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
         children: [
           if (!mine)
             Padding(
@@ -365,15 +398,27 @@ class _DeliveryIcon extends StatelessWidget {
     return switch (status) {
       MessageStatus.queued => const Tooltip(
         message: 'Waiting for a connection',
-        child: Icon(Icons.schedule_rounded, size: 11, color: AmethystColors.textMuted),
+        child: Icon(
+          Icons.schedule_rounded,
+          size: 11,
+          color: AmethystColors.textMuted,
+        ),
       ),
       MessageStatus.sent => const Tooltip(
         message: 'Sent',
-        child: Icon(Icons.check_rounded, size: 12, color: AmethystColors.textMuted),
+        child: Icon(
+          Icons.check_rounded,
+          size: 12,
+          color: AmethystColors.textMuted,
+        ),
       ),
       MessageStatus.delivered => const Tooltip(
         message: 'Delivered',
-        child: Icon(Icons.done_all_rounded, size: 12, color: AmethystColors.glint),
+        child: Icon(
+          Icons.done_all_rounded,
+          size: 12,
+          color: AmethystColors.glint,
+        ),
       ),
     };
   }
@@ -396,16 +441,19 @@ class _EmptyTable extends StatelessWidget {
           children: [
             const AmethystShard(size: 72),
             const SizedBox(height: 16),
-            Text('The table is set', style: text.titleLarge?.copyWith(fontSize: 20)),
+            Text(
+              'The table is set',
+              style: text.titleLarge?.copyWith(fontSize: 20),
+            ),
             const SizedBox(height: 6),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 340),
               child: Text(
                 alone
                     ? 'Invite a device to ${ecosystem.name} from the ecosystem screen, '
-                        'then start the conversation here.'
+                          'then start the conversation here.'
                     : 'This is the beginning of ${ecosystem.name}\'s conversation. '
-                        'Only its members can read it.',
+                          'Only its members can read it.',
                 textAlign: TextAlign.center,
                 style: text.bodyMedium?.copyWith(
                   fontSize: 12.5,
@@ -438,7 +486,11 @@ class _Notice extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.lock_outline_rounded, size: 26, color: AmethystColors.textMuted),
+              const Icon(
+                Icons.lock_outline_rounded,
+                size: 26,
+                color: AmethystColors.textMuted,
+              ),
               const SizedBox(height: 10),
               Text(title, style: text.titleMedium),
               const SizedBox(height: 4),
@@ -465,12 +517,7 @@ class _Composer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: EdgeInsets.fromLTRB(
-        14,
-        10,
-        14,
-        10 + MediaQuery.paddingOf(context).bottom * 0.2,
-      ),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       decoration: BoxDecoration(
         border: Border(
           top: BorderSide(color: Colors.white.withValues(alpha: 0.07)),
@@ -489,20 +536,33 @@ class _Composer extends StatelessWidget {
                   maxLines: 4,
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => onSend(),
-                  style: const TextStyle(fontSize: 13.5, color: AmethystColors.textPrimary),
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    color: AmethystColors.textPrimary,
+                  ),
                   decoration: InputDecoration(
                     hintText: 'Message $ecosystemName',
-                    hintStyle: const TextStyle(color: AmethystColors.textMuted, fontSize: 13),
+                    hintStyle: const TextStyle(
+                      color: AmethystColors.textMuted,
+                      fontSize: 13,
+                    ),
                     filled: true,
                     fillColor: Colors.white.withValues(alpha: 0.05),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 13,
+                    ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(16),
-                      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+                      borderSide: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.1),
+                      ),
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(16),
-                      borderSide: const BorderSide(color: AmethystColors.amethyst),
+                      borderSide: const BorderSide(
+                        color: AmethystColors.amethyst,
+                      ),
                     ),
                   ),
                 ),
@@ -512,10 +572,16 @@ class _Composer extends StatelessWidget {
                 tooltip: 'Send',
                 onPressed: onSend,
                 style: IconButton.styleFrom(
-                  backgroundColor: AmethystColors.amethyst.withValues(alpha: 0.2),
+                  backgroundColor: AmethystColors.amethyst.withValues(
+                    alpha: 0.2,
+                  ),
                   padding: const EdgeInsets.all(12),
                 ),
-                icon: const Icon(Icons.send_rounded, size: 18, color: AmethystColors.amethystLight),
+                icon: const Icon(
+                  Icons.send_rounded,
+                  size: 18,
+                  color: AmethystColors.amethystLight,
+                ),
               ),
             ],
           ),

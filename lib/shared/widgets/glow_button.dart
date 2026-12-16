@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_colors.dart';
@@ -31,6 +32,7 @@ class GlowButton extends StatefulWidget {
 
 class _GlowButtonState extends State<GlowButton> {
   bool _hovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -72,7 +74,9 @@ class _GlowButtonState extends State<GlowButton> {
               fontSize: 14,
               fontWeight: FontWeight.w600,
               letterSpacing: 0.1,
-              color: primary ? const Color(0xFF1A0B33) : AmethystColors.amethystLight,
+              color: primary
+                  ? const Color(0xFF1A0B33)
+                  : AmethystColors.amethystLight,
             ),
           ),
         ),
@@ -83,43 +87,76 @@ class _GlowButtonState extends State<GlowButton> {
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.forbidden,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: enabled ? widget.onPressed : null,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          transform: Matrix4.translationValues(0, _hovered && enabled ? -2 : 0, 0),
-          padding: padding,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            gradient: primary
-                ? const LinearGradient(
-                    colors: [AmethystColors.amethystPale, AmethystColors.amethystBright],
-                  )
-                : null,
-            color: primary
-                ? null
-                : (_hovered
-                      ? Colors.white.withValues(alpha: 0.09)
-                      : Colors.white.withValues(alpha: 0.04)),
-            border: Border.all(
-              color: primary
-                  ? Colors.white.withValues(alpha: 0.55)
-                  : Colors.white.withValues(alpha: _hovered ? 0.24 : 0.12),
+      child: Focus(
+        canRequestFocus: enabled,
+        onFocusChange: (bool value) => setState(() => _focused = value),
+        onKeyEvent: (node, event) {
+          if (enabled &&
+              event is KeyDownEvent &&
+              (event.logicalKey == LogicalKeyboardKey.enter ||
+                  event.logicalKey == LogicalKeyboardKey.space)) {
+            widget.onPressed!();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Semantics(
+          button: true,
+          enabled: enabled,
+          label: widget.label,
+          child: GestureDetector(
+            onTap: enabled ? widget.onPressed : null,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              transform: Matrix4.translationValues(
+                0,
+                _hovered && enabled ? -2 : 0,
+                0,
+              ),
+              padding: padding,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                gradient: primary
+                    ? const LinearGradient(
+                        colors: [
+                          AmethystColors.amethystPale,
+                          AmethystColors.amethystBright,
+                        ],
+                      )
+                    : null,
+                color: primary
+                    ? null
+                    : (_hovered
+                          ? Colors.white.withValues(alpha: 0.09)
+                          : Colors.white.withValues(alpha: 0.04)),
+                border: Border.all(
+                  color: primary
+                      ? Colors.white.withValues(alpha: _focused ? 0.9 : 0.55)
+                      : Colors.white.withValues(
+                          alpha: _focused
+                              ? 0.5
+                              : _hovered
+                              ? 0.24
+                              : 0.12,
+                        ),
+                ),
+                boxShadow: primary
+                    ? [
+                        BoxShadow(
+                          color: AmethystColors.amethyst.withValues(
+                            alpha: enabled ? (_hovered ? 0.55 : 0.35) : 0.12,
+                          ),
+                          blurRadius: _hovered ? 30 : 20,
+                          spreadRadius: -4,
+                          offset: const Offset(0, 8),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: content,
             ),
-            boxShadow: primary
-                ? [
-                    BoxShadow(
-                      color: AmethystColors.amethyst
-                          .withValues(alpha: enabled ? (_hovered ? 0.55 : 0.35) : 0.12),
-                      blurRadius: _hovered ? 30 : 20,
-                      spreadRadius: -4,
-                      offset: const Offset(0, 8),
-                    ),
-                  ]
-                : null,
           ),
-          child: content,
         ),
       ),
     );

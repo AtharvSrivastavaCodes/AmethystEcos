@@ -88,7 +88,11 @@ class Ecosystem {
     );
   }
 
-  Ecosystem copyWith({String? name, int? revision, List<EcosystemMember>? members}) {
+  Ecosystem copyWith({
+    String? name,
+    int? revision,
+    List<EcosystemMember>? members,
+  }) {
     return Ecosystem(
       id: id,
       name: name ?? this.name,
@@ -122,7 +126,8 @@ class Ecosystem {
       members: List<EcosystemMember>.unmodifiable([
         if (members is List)
           for (final Object? item in members)
-            if (item is Map) EcosystemMember.fromJson(Map<String, Object?>.from(item)),
+            if (item is Map)
+              EcosystemMember.fromJson(Map<String, Object?>.from(item)),
       ]),
     );
   }

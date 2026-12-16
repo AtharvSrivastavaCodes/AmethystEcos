@@ -26,6 +26,14 @@ class _DevicesPageState extends State<DevicesPage> {
   DeviceStatus? _filter;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) EcosystemScope.read(context).scanOnOpen();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
@@ -46,9 +54,12 @@ class _DevicesPageState extends State<DevicesPage> {
                   'on this network.',
         trailing: GlowButton(
           label: controller.isScanning ? 'Stop scan' : 'Rescan',
-          icon: controller.isScanning ? Icons.stop_rounded : Icons.radar_rounded,
-          busy: controller.isScanning,
-          onPressed: controller.isScanning ? controller.stopScan : controller.scan,
+          icon: controller.isScanning
+              ? Icons.stop_rounded
+              : Icons.radar_rounded,
+          onPressed: controller.isScanning
+              ? controller.stopScan
+              : controller.scan,
         ),
       ),
       children: [
@@ -113,9 +124,8 @@ class _DevicesPageState extends State<DevicesPage> {
                 label: status.label,
                 selected: _filter == status,
                 accent: statusColor(status),
-                onTap: () => setState(
-                  () => _filter = _filter == status ? null : status,
-                ),
+                onTap: () =>
+                    setState(() => _filter = _filter == status ? null : status),
               ),
           ],
         ),
@@ -193,6 +203,7 @@ Future<void> showDeviceActionsSheet(
 ) {
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.62),
     builder: (_) => _DeviceActionsSheet(device: device),
@@ -203,6 +214,7 @@ Future<void> showDeviceActionsSheet(
 Future<void> showInviteSheet(BuildContext context, EcosystemDevice device) {
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.62),
     builder: (_) => _InviteSheet(device: device),
@@ -226,97 +238,113 @@ class _DeviceActionsSheet extends StatelessWidget {
       top: false,
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
+          constraints: BoxConstraints(
+            maxWidth: 560,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: GlassPanel(
               blur: 28,
               tint: AmethystColors.surface,
               padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 46,
-                        height: 46,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(14),
-                          color: AmethystColors.amethyst.withValues(alpha: 0.18),
-                        ),
-                        child: Icon(
-                          device.platform.icon,
-                          size: 22,
-                          color: AmethystColors.amethystLight,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              device.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: text.titleLarge?.copyWith(fontSize: 19),
-                            ),
-                            Text(
-                              '${device.platform.label} · ${lastSeenLabel(device)}',
-                              style: text.bodySmall?.copyWith(fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
-                      StatusChip(
-                        label: device.status.label,
-                        color: statusColor(device.status),
-                        pulse: device.isOnline,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Text('Operating system', style: text.titleSmall?.copyWith(fontSize: 12.5)),
-                  const SizedBox(height: 3),
-                  Text(
-                    device.osVersion.isEmpty ? device.platform.label : device.osVersion,
-                    style: text.bodySmall?.copyWith(fontSize: 12),
-                  ),
-                  const SizedBox(height: 16),
-                  Text('Shared ecosystems', style: text.titleSmall?.copyWith(fontSize: 12.5)),
-                  const SizedBox(height: 6),
-                  if (shared.isEmpty)
-                    Text(
-                      'No shared ecosystem yet. Invitations are the only way in.',
-                      style: text.bodySmall?.copyWith(fontSize: 12),
-                    )
-                  else
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
                       children: [
-                        for (final Ecosystem ecosystem in shared)
-                          StatusChip(
-                            label: ecosystem.name,
-                            color: AmethystColors.amethystLight,
-                            icon: Icons.diamond_outlined,
+                        Container(
+                          width: 46,
+                          height: 46,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            color: AmethystColors.amethyst.withValues(
+                              alpha: 0.18,
+                            ),
                           ),
+                          child: Icon(
+                            device.platform.icon,
+                            size: 22,
+                            color: AmethystColors.amethystLight,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                device.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.titleLarge?.copyWith(fontSize: 19),
+                              ),
+                              Text(
+                                '${device.platform.label} · ${lastSeenLabel(device)}',
+                                style: text.bodySmall?.copyWith(fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        StatusChip(
+                          label: device.status.label,
+                          color: statusColor(device.status),
+                          pulse: device.isOnline,
+                        ),
                       ],
                     ),
-                  const SizedBox(height: 18),
-                  GlowButton(
-                    label: 'Invite to an ecosystem',
-                    icon: Icons.group_add_outlined,
-                    expand: true,
-                    compact: true,
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      showInviteSheet(context, device);
-                    },
-                  ),
-                ],
+                    const SizedBox(height: 18),
+                    Text(
+                      'Operating system',
+                      style: text.titleSmall?.copyWith(fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      device.osVersion.isEmpty
+                          ? device.platform.label
+                          : device.osVersion,
+                      style: text.bodySmall?.copyWith(fontSize: 12),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Shared ecosystems',
+                      style: text.titleSmall?.copyWith(fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 6),
+                    if (shared.isEmpty)
+                      Text(
+                        'No shared ecosystem yet. Invitations are the only way in.',
+                        style: text.bodySmall?.copyWith(fontSize: 12),
+                      )
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final Ecosystem ecosystem in shared)
+                            StatusChip(
+                              label: ecosystem.name,
+                              color: AmethystColors.amethystLight,
+                              icon: Icons.diamond_outlined,
+                            ),
+                        ],
+                      ),
+                    const SizedBox(height: 18),
+                    GlowButton(
+                      label: 'Invite to an ecosystem',
+                      icon: Icons.group_add_outlined,
+                      expand: true,
+                      compact: true,
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        showInviteSheet(context, device);
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -351,7 +379,10 @@ class _InviteSheet extends StatelessWidget {
       top: false,
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560, maxHeight: 620),
+          constraints: BoxConstraints(
+            maxWidth: 560,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+          ),
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: GlassPanel(
@@ -447,7 +478,9 @@ class _InviteRow extends StatelessWidget {
       onTap: pending
           ? null
           : () async {
-              final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+              final ScaffoldMessengerState messenger = ScaffoldMessenger.of(
+                context,
+              );
               final NavigatorState navigator = Navigator.of(context);
               final bool sent = await controller.inviteDevice(
                 ecosystem.id,

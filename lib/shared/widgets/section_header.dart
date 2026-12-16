@@ -29,11 +29,7 @@ class SectionHeader extends StatelessWidget {
         if (eyebrow != null) ...[
           Row(
             children: [
-              Container(
-                width: 18,
-                height: 2,
-                color: AmethystColors.amethyst,
-              ),
+              Container(width: 18, height: 2, color: AmethystColors.amethyst),
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
@@ -51,8 +47,9 @@ class SectionHeader extends StatelessWidget {
         ],
         Text(
           title,
-          style: (compact ? text.headlineMedium : text.headlineLarge)
-              ?.copyWith(fontSize: compact ? 26 : 34),
+          style: (compact ? text.headlineMedium : text.headlineLarge)?.copyWith(
+            fontSize: compact ? 26 : 34,
+          ),
         ),
         if (subtitle != null) ...[
           const SizedBox(height: 6),

@@ -17,15 +17,10 @@ import 'package:material_ui/material_ui.dart';
 Future<Uint8List> _renderPng(int size) async {
   final ui.PictureRecorder recorder = ui.PictureRecorder();
   final ui.Canvas canvas = ui.Canvas(recorder);
-  const AppIconPainter().paint(
-    canvas,
-    Size(size.toDouble(), size.toDouble()),
-  );
+  const AppIconPainter().paint(canvas, Size(size.toDouble(), size.toDouble()));
   final ui.Picture picture = recorder.endRecording();
   final ui.Image image = await picture.toImage(size, size);
-  final ByteData? data = await image.toByteData(
-    format: ui.ImageByteFormat.png,
-  );
+  final ByteData? data = await image.toByteData(format: ui.ImageByteFormat.png);
   image.dispose();
   return data!.buffer.asUint8List();
 }
@@ -62,8 +57,7 @@ Uint8List _buildIco(List<Uint8List> pngs, List<int> sizes) {
     offset += pngs[i].length;
   }
 
-  final BytesBuilder builder = BytesBuilder()
-    ..add(header.buffer.asUint8List());
+  final BytesBuilder builder = BytesBuilder()..add(header.buffer.asUint8List());
   for (final Uint8List png in pngs) {
     builder.add(png);
   }
@@ -94,7 +88,10 @@ void main() {
     final List<Uint8List> icoPngs = [
       for (final int size in icoSizes) await _renderPng(size),
     ];
-    _write('windows/runner/resources/app_icon.ico', _buildIco(icoPngs, icoSizes));
+    _write(
+      'windows/runner/resources/app_icon.ico',
+      _buildIco(icoPngs, icoSizes),
+    );
 
     final Uint8List large = await _renderPng(1024);
     _write('assets/branding/app_icon.png', await _renderPng(512));

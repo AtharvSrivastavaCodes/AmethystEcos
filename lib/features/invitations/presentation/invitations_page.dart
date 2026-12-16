@@ -182,14 +182,19 @@ class _OutgoingCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
-    final String target = controller.deviceFor(invitation.toDeviceId)?.name ?? 'A device';
+    final String target =
+        controller.deviceFor(invitation.toDeviceId)?.name ?? 'A device';
 
     return GlassPanel(
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
       borderRadius: 20,
       child: Row(
         children: [
-          const Icon(Icons.outbox_outlined, size: 17, color: AmethystColors.warning),
+          const Icon(
+            Icons.outbox_outlined,
+            size: 17,
+            color: AmethystColors.warning,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

@@ -75,7 +75,7 @@ size; launcher icons are generated from the same painter.
 | Invitations | Incoming invitations with accept/decline, and sent invitations with cancel |
 | Ecosystem detail | Members, pending invites, rename/remove/leave/delete, link to its table |
 | Amethyst Table | That ecosystem's conversation, delivery state, older-history loading |
-| Settings | Scan-on-open, motion, notifications, local identity and build info |
+| Settings | Scan-on-open, motion, in-app notification banners, local identity and build info |
 
 ## Requirements
 
@@ -103,7 +103,24 @@ flutter build windows --release        # build/windows/x64/runner/Release/
 flutter build linux --release          # build/linux/x64/release/bundle/
 flutter build apk --release            # build/app/outputs/flutter-apk/
 flutter build appbundle --release      # Play Store bundle
+flutter build web --release            # UI preview in a browser
 ```
+
+### Android release signing
+
+Release builds use the debug keystore when no signing config is present, so
+local builds work out of the box. To sign a store build, create
+`android/key.properties` (already git-ignored):
+
+```properties
+storeFile=/absolute/path/to/upload-keystore.jks
+storePassword=***
+keyAlias=upload
+keyPassword=***
+```
+
+The Gradle script picks it up automatically for `flutter build apk` and
+`flutter build appbundle`.
 
 ### Linux packages
 
@@ -212,16 +229,23 @@ flutter test
 ```
 
 The test suite covers identity persistence and reload, frame signing and
-tamper/replay/stale rejection, the app shell on desktop and phone sizes, and a
-two-controller loopback flow: invite → accept → membership → message → ack →
-restart persistence.
+tamper/replay/stale rejection, the app shell on desktop and phone sizes
+(including an ecosystem card on a 360 px phone), and a two-controller loopback
+flow: invite → accept → membership → message → ack → restart persistence.
 
 ## Limitations
 
-- Android APK and Windows builds were **not** produced in the development
-  environment used for this change (no Android SDK and no Windows toolchain);
-  only `flutter analyze` and `flutter test` were run there. Build them on a
-  machine with the platform toolchains before shipping.
+- This repository is developed and verified on Linux with `flutter analyze`,
+  `flutter test` and `flutter build web`. The Linux desktop build needs
+  `clang` and the GTK 3 development headers, the Android build needs the
+  Android SDK/NDK, and the Windows build needs Visual Studio with the Desktop
+  C++ workload; builds for those targets must be produced on a machine with
+  the matching toolchain, and runtime behavior on Android/Windows hardware has
+  not been exercised here.
+- The web build is kept as a UI preview. Browsers cannot bind UDP/TCP sockets
+  or access the application-support directory used by `dart:io`, so discovery,
+  persistence and chat are unavailable on web and the app shows a startup
+  notice there. Use Linux, Windows or Android for the full local-network flow.
 - Discovery is IPv4 broadcast on one LAN. Networks that block broadcast, or
   devices on different subnets/VLANs, will not see each other; there is no relay
   or internet fallback.

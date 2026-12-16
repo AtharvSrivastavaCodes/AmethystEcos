@@ -71,7 +71,9 @@ class LanMesh {
     this.extraDiscoveryPorts = const [],
     this.bindAddress,
     this.discoveryEnabled = true,
-    this.discoveryInterval = const Duration(seconds: Wire.discoveryIntervalSeconds),
+    this.discoveryInterval = const Duration(
+      seconds: Wire.discoveryIntervalSeconds,
+    ),
   });
 
   final LocalIdentity identity;
@@ -116,9 +118,12 @@ class LanMesh {
       0,
       shared: false,
     );
-    _server!.listen(_accept, onError: (Object error) {
-      _events.add(MeshNotice('Connection listener error: $error'));
-    });
+    _server!.listen(
+      _accept,
+      onError: (Object error) {
+        _events.add(MeshNotice('Connection listener error: $error'));
+      },
+    );
     _running = true;
 
     if (discoveryEnabled) {
@@ -236,7 +241,9 @@ class LanMesh {
         timeout: const Duration(seconds: 4),
       );
       socket.setOption(SocketOption.tcpNoDelay, true);
-      unawaited(_handshake(PeerChannel(socket, inbound: false), expected: peer));
+      unawaited(
+        _handshake(PeerChannel(socket, inbound: false), expected: peer),
+      );
     } on Object {
       // The peer may have stopped or changed address; the next beacon retries.
     }
@@ -251,7 +258,10 @@ class LanMesh {
     unawaited(_handshake(PeerChannel(socket, inbound: true)));
   }
 
-  Future<void> _handshake(PeerChannel channel, {DiscoveredPeer? expected}) async {
+  Future<void> _handshake(
+    PeerChannel channel, {
+    DiscoveredPeer? expected,
+  }) async {
     bool authenticated = false;
     String? peerId;
     List<int>? peerKey;
@@ -261,15 +271,17 @@ class LanMesh {
     String? peerKeyBase64;
 
     void sendHello() {
-      channel.sendRaw(jsonEncode({
-        't': 'hello',
-        'v': Wire.version,
-        'id': identity.deviceId,
-        'k': identity.publicKeyBase64,
-        'n': identity.name,
-        'p': identity.platform.storageKey,
-        'o': identity.osVersion,
-      }));
+      channel.sendRaw(
+        jsonEncode({
+          't': 'hello',
+          'v': Wire.version,
+          'id': identity.deviceId,
+          'k': identity.publicKeyBase64,
+          'n': identity.name,
+          'p': identity.platform.storageKey,
+          'o': identity.osVersion,
+        }),
+      );
     }
 
     sendHello();
@@ -290,12 +302,14 @@ class LanMesh {
         peerPlatform = AppPlatformInfo.fromStorageKey(frame['p'] as String?);
         peerOs = (frame['o'] as String?) ?? '';
 
-        channel.sendRaw(await identity.crypto.signFrame(
-          type: 'auth',
-          timestampMs: DateTime.now().millisecondsSinceEpoch,
-          nonce: Wire.randomNonce(),
-          body: const <String, Object?>{},
-        ));
+        channel.sendRaw(
+          await identity.crypto.signFrame(
+            type: 'auth',
+            timestampMs: DateTime.now().millisecondsSinceEpoch,
+            nonce: Wire.randomNonce(),
+            body: const <String, Object?>{},
+          ),
+        );
         return;
       }
 
@@ -342,12 +356,14 @@ class LanMesh {
     Future<void> chain = Future<void>.value();
     channel.frames.listen(
       (Map<String, Object?> frame) {
-        chain = chain.then((_) async {
-          if (channel.isClosed) return;
-          await onFrame(frame);
-        }).catchError((Object _) async {
-          await channel.close();
-        });
+        chain = chain
+            .then((_) async {
+              if (channel.isClosed) return;
+              await onFrame(frame);
+            })
+            .catchError((Object _) async {
+              await channel.close();
+            });
       },
       onError: (Object _) => channel.close(),
       onDone: () {
@@ -410,7 +426,11 @@ class LanMesh {
     final DateTime now = DateTime.now();
     final List<String> lost = [];
     for (final MapEntry<String, DiscoveredPeer> entry in _peers.entries) {
-      if (now.difference(entry.value.seenAt).inSeconds > Wire.peerTimeoutSeconds) {
+      // A live connection proves the peer is still there even when discovery
+      // is paused in the background and no beacons are arriving.
+      if (_sessions.containsKey(entry.key)) continue;
+      if (now.difference(entry.value.seenAt).inSeconds >
+          Wire.peerTimeoutSeconds) {
         lost.add(entry.key);
       }
     }

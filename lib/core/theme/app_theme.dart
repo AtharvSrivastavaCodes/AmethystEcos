@@ -5,23 +5,24 @@ import 'app_colors.dart';
 /// Builds the single dark theme used across every platform.
 abstract final class AppTheme {
   static ThemeData dark() {
-    final ColorScheme scheme = ColorScheme.fromSeed(
-      seedColor: AmethystColors.amethyst,
-      brightness: Brightness.dark,
-    ).copyWith(
-      primary: AmethystColors.amethyst,
-      onPrimary: const Color(0xFF140A2B),
-      primaryContainer: AmethystColors.amethystDeep,
-      onPrimaryContainer: AmethystColors.amethystPale,
-      secondary: AmethystColors.bloom,
-      onSecondary: const Color(0xFF210A2A),
-      surface: AmethystColors.surface,
-      onSurface: AmethystColors.textPrimary,
-      surfaceContainerHighest: AmethystColors.surfaceHigh,
-      outline: const Color(0xFF3A2F5C),
-      outlineVariant: const Color(0xFF2A2144),
-      error: AmethystColors.danger,
-    );
+    final ColorScheme scheme =
+        ColorScheme.fromSeed(
+          seedColor: AmethystColors.amethyst,
+          brightness: Brightness.dark,
+        ).copyWith(
+          primary: AmethystColors.amethyst,
+          onPrimary: const Color(0xFF140A2B),
+          primaryContainer: AmethystColors.amethystDeep,
+          onPrimaryContainer: AmethystColors.amethystPale,
+          secondary: AmethystColors.bloom,
+          onSecondary: const Color(0xFF210A2A),
+          surface: AmethystColors.surface,
+          onSurface: AmethystColors.textPrimary,
+          surfaceContainerHighest: AmethystColors.surfaceHigh,
+          outline: const Color(0xFF3A2F5C),
+          outlineVariant: const Color(0xFF2A2144),
+          error: AmethystColors.danger,
+        );
 
     final ThemeData base = ThemeData(
       useMaterial3: true,

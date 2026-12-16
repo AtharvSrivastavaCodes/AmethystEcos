@@ -13,8 +13,9 @@ void main() {
       body: {'messageId': 'msg_1', 'body': 'hello'},
     );
 
-    final Map<String, Object?> raw =
-        Map<String, Object?>.from(jsonDecode(encoded) as Map);
+    final Map<String, Object?> raw = Map<String, Object?>.from(
+      jsonDecode(encoded) as Map,
+    );
     final IncomingFrame? frame = await verifyIncomingFrame(
       raw: raw,
       senderPublicKey: crypto.publicKeyBytes,
@@ -36,8 +37,9 @@ void main() {
       body: {'messageId': 'msg_1', 'body': 'hello'},
     );
 
-    final Map<String, Object?> raw =
-        Map<String, Object?>.from(jsonDecode(encoded) as Map);
+    final Map<String, Object?> raw = Map<String, Object?>.from(
+      jsonDecode(encoded) as Map,
+    );
     raw['b'] = {'messageId': 'msg_1', 'body': 'goodbye'};
 
     expect(
@@ -60,8 +62,9 @@ void main() {
       body: {'body': 'hello'},
     );
 
-    final Map<String, Object?> raw =
-        Map<String, Object?>.from(jsonDecode(encoded) as Map);
+    final Map<String, Object?> raw = Map<String, Object?>.from(
+      jsonDecode(encoded) as Map,
+    );
 
     expect(
       await verifyIncomingFrame(
@@ -81,8 +84,9 @@ void main() {
       nonce: Wire.randomNonce(),
       body: {'body': 'hello'},
     );
-    final Map<String, Object?> raw =
-        Map<String, Object?>.from(jsonDecode(encoded) as Map);
+    final Map<String, Object?> raw = Map<String, Object?>.from(
+      jsonDecode(encoded) as Map,
+    );
     final FrameReplayGuard guard = FrameReplayGuard();
 
     expect(
@@ -105,16 +109,18 @@ void main() {
 
   test('a stale frame is rejected', () async {
     final DeviceCrypto crypto = await DeviceCrypto.generate();
-    final DateTime stale =
-        DateTime.now().subtract(Duration(seconds: Wire.clockSkewSeconds + 60));
+    final DateTime stale = DateTime.now().subtract(
+      Duration(seconds: Wire.clockSkewSeconds + 60),
+    );
     final String encoded = await crypto.signFrame(
       type: 'msg',
       timestampMs: stale.millisecondsSinceEpoch,
       nonce: Wire.randomNonce(),
       body: {'body': 'later'},
     );
-    final Map<String, Object?> raw =
-        Map<String, Object?>.from(jsonDecode(encoded) as Map);
+    final Map<String, Object?> raw = Map<String, Object?>.from(
+      jsonDecode(encoded) as Map,
+    );
 
     expect(
       await verifyIncomingFrame(

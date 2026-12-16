@@ -67,12 +67,14 @@ class AppRepository {
         ecosystems: [
           if (ecosystems is List)
             for (final Object? item in ecosystems)
-              if (item is Map) Ecosystem.fromJson(Map<String, Object?>.from(item)),
+              if (item is Map)
+                Ecosystem.fromJson(Map<String, Object?>.from(item)),
         ],
         invitations: [
           if (invitations is List)
             for (final Object? item in invitations)
-              if (item is Map) Invitation.fromJson(Map<String, Object?>.from(item)),
+              if (item is Map)
+                Invitation.fromJson(Map<String, Object?>.from(item)),
         ],
         settings: settings is Map
             ? Map<String, Object?>.from(settings)
@@ -91,8 +93,12 @@ class AppRepository {
   }) async {
     final String encoded = jsonEncode({
       'version': 1,
-      'ecosystems': [for (final Ecosystem ecosystem in ecosystems) ecosystem.toJson()],
-      'invitations': [for (final Invitation invite in invitations) invite.toJson()],
+      'ecosystems': [
+        for (final Ecosystem ecosystem in ecosystems) ecosystem.toJson(),
+      ],
+      'invitations': [
+        for (final Invitation invite in invitations) invite.toJson(),
+      ],
       'settings': settings,
     });
     await _writeAtomic(_stateFile, encoded);
@@ -146,7 +152,9 @@ class MessageLog {
     int limit = 60,
   }) async {
     final List<ChatMessage> all = await _readAll(ecosystemId, mineDeviceId);
-    final int index = all.indexWhere((ChatMessage message) => message.id == oldestId);
+    final int index = all.indexWhere(
+      (ChatMessage message) => message.id == oldestId,
+    );
     if (index <= 0) return const [];
     final int start = index - limit < 0 ? 0 : index - limit;
     return all.sublist(start, index);
@@ -158,7 +166,10 @@ class MessageLog {
     if (await file.exists()) await file.delete();
   }
 
-  Future<List<ChatMessage>> _readAll(String ecosystemId, String mineDeviceId) async {
+  Future<List<ChatMessage>> _readAll(
+    String ecosystemId,
+    String mineDeviceId,
+  ) async {
     final File file = fileFor(ecosystemId);
     if (!await file.exists()) return const [];
     final List<ChatMessage> messages = [];

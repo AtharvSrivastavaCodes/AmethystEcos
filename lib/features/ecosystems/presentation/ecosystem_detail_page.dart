@@ -32,9 +32,7 @@ class EcosystemDetailPage extends StatelessWidget {
         backgroundColor: Colors.transparent,
         body: SafeArea(
           child: ecosystem == null
-              ? _GoneView(
-                  onBack: () => Navigator.of(context).maybePop(),
-                )
+              ? _GoneView(onBack: () => Navigator.of(context).maybePop())
               : Column(
                   children: [
                     _TopBar(ecosystem: ecosystem),
@@ -86,7 +84,10 @@ class _GoneView extends StatelessWidget {
           children: [
             const AmethystShard(size: 72),
             const SizedBox(height: 18),
-            Text('This ecosystem is no longer available', style: text.titleLarge),
+            Text(
+              'This ecosystem is no longer available',
+              style: text.titleLarge,
+            ),
             const SizedBox(height: 6),
             Text(
               'You left it, were removed, or the creator deleted it.',
@@ -94,7 +95,11 @@ class _GoneView extends StatelessWidget {
               style: text.bodySmall,
             ),
             const SizedBox(height: 20),
-            GlowButton(label: 'Back', icon: Icons.arrow_back_rounded, onPressed: onBack),
+            GlowButton(
+              label: 'Back',
+              icon: Icons.arrow_back_rounded,
+              onPressed: onBack,
+            ),
           ],
         ),
       ),
@@ -120,7 +125,10 @@ class _TopBar extends StatelessWidget {
           IconButton(
             tooltip: 'Back',
             onPressed: () => Navigator.of(context).maybePop(),
-            icon: const Icon(Icons.arrow_back_rounded, color: AmethystColors.textSecondary),
+            icon: const Icon(
+              Icons.arrow_back_rounded,
+              color: AmethystColors.textSecondary,
+            ),
           ),
           const SizedBox(width: 2),
           Expanded(
@@ -146,7 +154,10 @@ class _TopBar extends StatelessWidget {
           PopupMenuButton<String>(
             tooltip: 'Ecosystem options',
             color: AmethystColors.surfaceHigh,
-            icon: const Icon(Icons.more_horiz_rounded, color: AmethystColors.textSecondary),
+            icon: const Icon(
+              Icons.more_horiz_rounded,
+              color: AmethystColors.textSecondary,
+            ),
             onSelected: (String value) async {
               switch (value) {
                 case 'rename':
@@ -181,31 +192,10 @@ class _TopBar extends StatelessWidget {
 
   static Future<void> _rename(BuildContext context, Ecosystem ecosystem) async {
     final EcosystemController controller = EcosystemScope.read(context);
-    final TextEditingController field = TextEditingController(text: ecosystem.name);
     final String? name = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AmethystColors.surfaceHigh,
-        title: const Text('Rename ecosystem'),
-        content: TextField(
-          controller: field,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: 'Ecosystem name'),
-          onSubmitted: (String value) => Navigator.of(dialogContext).pop(value),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(field.text),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
+      builder: (_) => _RenameDialog(initialName: ecosystem.name),
     );
-    field.dispose();
     if (name != null) await controller.renameEcosystem(ecosystem.id, name);
   }
 
@@ -214,7 +204,8 @@ class _TopBar extends StatelessWidget {
     final bool confirmed = await _confirm(
       context,
       title: 'Leave ${ecosystem.name}?',
-      body: 'You will lose access to its Amethyst Table and local history. '
+      body:
+          'You will lose access to its Amethyst Table and local history. '
           'Other members stay in the ecosystem.',
       confirmLabel: 'Leave',
       destructive: true,
@@ -229,7 +220,8 @@ class _TopBar extends StatelessWidget {
     final bool confirmed = await _confirm(
       context,
       title: 'Delete ${ecosystem.name}?',
-      body: 'Every member loses access to this ecosystem and its Amethyst Table. '
+      body:
+          'Every member loses access to this ecosystem and its Amethyst Table. '
           'This cannot be undone.',
       confirmLabel: 'Delete',
       destructive: true,
@@ -237,6 +229,52 @@ class _TopBar extends StatelessWidget {
     if (!confirmed) return;
     await controller.deleteEcosystem(ecosystem.id);
     if (context.mounted) Navigator.of(context).maybePop();
+  }
+}
+
+/// Owns its text controller so it is disposed with the dialog route, not while
+/// the closing animation is still using it.
+class _RenameDialog extends StatefulWidget {
+  const _RenameDialog({required this.initialName});
+
+  final String initialName;
+
+  @override
+  State<_RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<_RenameDialog> {
+  late final TextEditingController _field = TextEditingController(
+    text: widget.initialName,
+  );
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.of(context).pop(_field.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AmethystColors.surfaceHigh,
+      title: const Text('Rename ecosystem'),
+      content: TextField(
+        controller: _field,
+        autofocus: true,
+        decoration: const InputDecoration(hintText: 'Ecosystem name'),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(onPressed: _submit, child: const Text('Save')),
+      ],
+    );
   }
 }
 
@@ -263,7 +301,9 @@ Future<bool> _confirm(
           child: Text(
             confirmLabel,
             style: TextStyle(
-              color: destructive ? AmethystColors.danger : AmethystColors.amethystLight,
+              color: destructive
+                  ? AmethystColors.danger
+                  : AmethystColors.amethystLight,
             ),
           ),
         ),
@@ -297,14 +337,15 @@ class _Hero extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               const StatusChip(
                 label: 'Amethyst Table ready',
                 color: AmethystColors.amethystLight,
                 icon: Icons.forum_rounded,
               ),
-              const SizedBox(width: 8),
               StatusChip(
                 label: '$online online',
                 color: AmethystColors.success,
@@ -355,7 +396,11 @@ class _MembersCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.groups_2_outlined, size: 17, color: AmethystColors.amethystLight),
+              const Icon(
+                Icons.groups_2_outlined,
+                size: 17,
+                color: AmethystColors.amethystLight,
+              ),
               const SizedBox(width: 8),
               Text('Members', style: text.titleMedium?.copyWith(fontSize: 15)),
               const Spacer(),
@@ -371,7 +416,8 @@ class _MembersCard extends StatelessWidget {
               member: member,
               isSelf: member.deviceId == controller.deviceId,
               isCreator: member.deviceId == ecosystem.createdBy,
-              online: member.deviceId == controller.deviceId ||
+              online:
+                  member.deviceId == controller.deviceId ||
                   controller.deviceFor(member.deviceId)?.isOnline == true,
               connected: controller.isConnected(member.deviceId),
               onRemove: isCreator && member.deviceId != controller.deviceId
@@ -384,7 +430,10 @@ class _MembersCard extends StatelessWidget {
                         destructive: true,
                       );
                       if (confirmed) {
-                        await controller.removeMember(ecosystem.id, member.deviceId);
+                        await controller.removeMember(
+                          ecosystem.id,
+                          member.deviceId,
+                        );
                       }
                     }
                   : null,
@@ -427,37 +476,46 @@ class _MemberRow extends StatelessWidget {
               color: AmethystColors.amethyst.withValues(alpha: 0.14),
               border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
             ),
-            child: Icon(member.platform.icon, size: 18, color: AmethystColors.amethystLight),
+            child: Icon(
+              member.platform.icon,
+              size: 18,
+              color: AmethystColors.amethystLight,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                Row(
                   children: [
-                    Text(
-                      isSelf ? '${member.name} (you)' : member.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.titleSmall?.copyWith(
-                        fontSize: 13.5,
-                        color: AmethystColors.textPrimary,
+                    Flexible(
+                      child: Text(
+                        isSelf ? '${member.name} (you)' : member.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.titleSmall?.copyWith(
+                          fontSize: 13.5,
+                          color: AmethystColors.textPrimary,
+                        ),
                       ),
                     ),
-                    if (isCreator)
+                    if (isCreator) ...[
+                      const SizedBox(width: 6),
                       const StatusChip(
                         label: 'Creator',
                         color: AmethystColors.amethystLight,
                         icon: Icons.workspace_premium_rounded,
                       ),
+                    ],
                   ],
                 ),
                 Text(
-                  '${member.platform.label} · ${connected ? 'Connected' : online ? 'Online' : 'Offline'}',
+                  '${member.platform.label} · ${connected
+                      ? 'Connected'
+                      : online
+                      ? 'Online'
+                      : 'Offline'}',
                   style: text.bodySmall?.copyWith(fontSize: 11),
                 ),
               ],
@@ -485,7 +543,11 @@ class _MemberRow extends StatelessWidget {
             IconButton(
               tooltip: 'Remove member',
               onPressed: onRemove,
-              icon: const Icon(Icons.person_remove_outlined, size: 17, color: AmethystColors.textMuted),
+              icon: const Icon(
+                Icons.person_remove_outlined,
+                size: 17,
+                color: AmethystColors.textMuted,
+              ),
             ),
         ],
       ),
@@ -517,7 +579,11 @@ class _AddDevicesCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.person_add_alt_1_outlined, size: 17, color: AmethystColors.amethystLight),
+              const Icon(
+                Icons.person_add_alt_1_outlined,
+                size: 17,
+                color: AmethystColors.amethystLight,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -539,7 +605,7 @@ class _AddDevicesCard extends StatelessWidget {
           Text(
             available.isEmpty
                 ? 'No nearby devices to invite yet. Open AmethystEcos on another '
-                    'device on this Wi-Fi and scan again.'
+                      'device on this Wi-Fi and scan again.'
                 : 'Invite one of the nearby devices to this ecosystem.',
             style: text.bodySmall?.copyWith(fontSize: 11.5),
           ),
@@ -557,7 +623,11 @@ class _AddDevicesCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(10),
                         color: AmethystColors.amethyst.withValues(alpha: 0.12),
                       ),
-                      child: Icon(device.platform.icon, size: 16, color: AmethystColors.amethystLight),
+                      child: Icon(
+                        device.platform.icon,
+                        size: 16,
+                        color: AmethystColors.amethystLight,
+                      ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -584,8 +654,10 @@ class _AddDevicesCard extends StatelessWidget {
                       label: 'Invite',
                       compact: true,
                       onPressed: () async {
-                        final bool sent =
-                            await controller.inviteDevice(ecosystem.id, device.id);
+                        final bool sent = await controller.inviteDevice(
+                          ecosystem.id,
+                          device.id,
+                        );
                         if (!context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
@@ -619,7 +691,9 @@ class _OutgoingInvites extends StatelessWidget {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
     final List<Invitation> pending = controller.outgoingInvitations
-        .where((Invitation invitation) => invitation.ecosystemId == ecosystem.id)
+        .where(
+          (Invitation invitation) => invitation.ecosystemId == ecosystem.id,
+        )
         .toList();
     if (pending.isEmpty) return const SizedBox.shrink();
 
@@ -631,9 +705,16 @@ class _OutgoingInvites extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Icon(Icons.outbox_outlined, size: 17, color: AmethystColors.warning),
+              const Icon(
+                Icons.outbox_outlined,
+                size: 17,
+                color: AmethystColors.warning,
+              ),
               const SizedBox(width: 8),
-              Text('Waiting for an answer', style: text.titleMedium?.copyWith(fontSize: 15)),
+              Text(
+                'Waiting for an answer',
+                style: text.titleMedium?.copyWith(fontSize: 15),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -655,7 +736,10 @@ class _OutgoingInvites extends StatelessWidget {
                     onPressed: () => controller.cancelInvitation(invitation.id),
                     child: const Text(
                       'Cancel',
-                      style: TextStyle(color: AmethystColors.textMuted, fontSize: 12),
+                      style: TextStyle(
+                        color: AmethystColors.textMuted,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ],
@@ -684,7 +768,10 @@ class _DangerCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('This ecosystem', style: text.titleMedium?.copyWith(fontSize: 15)),
+          Text(
+            'This ecosystem',
+            style: text.titleMedium?.copyWith(fontSize: 15),
+          ),
           const SizedBox(height: 10),
           Text(
             isCreator

@@ -39,7 +39,8 @@ class SettingsPage extends StatelessWidget {
               _SettingsToggle(
                 icon: Icons.radar_rounded,
                 title: 'Scan on open',
-                subtitle: 'Look for nearby devices when the Devices tab is shown.',
+                subtitle:
+                    'Look for nearby devices when the Devices tab is shown.',
                 value: controller.autoScan,
                 onChanged: controller.setAutoScan,
               ),
@@ -55,7 +56,8 @@ class SettingsPage extends StatelessWidget {
               _SettingsToggle(
                 icon: Icons.notifications_active_outlined,
                 title: 'Notifications',
-                subtitle: 'Let the app surface new invitations and joined devices.',
+                subtitle:
+                    'Show an in-app banner for new invitations and messages.',
                 value: controller.notificationsEnabled,
                 onChanged: controller.setNotificationsEnabled,
               ),
@@ -97,7 +99,10 @@ class SettingsPage extends StatelessWidget {
               ),
               const SizedBox(height: 18),
               _InfoRow(label: 'Name', value: controller.deviceName),
-              _InfoRow(label: 'Platform', value: controller.devicePlatform.label),
+              _InfoRow(
+                label: 'Platform',
+                value: controller.devicePlatform.label,
+              ),
               _InfoRow(
                 label: 'System',
                 value: controller.identity?.osVersion ?? 'Unknown',

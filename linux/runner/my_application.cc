@@ -24,6 +24,12 @@ static void my_application_activate(GApplication* application) {
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   gtk_window_set_default_size(window, 1280, 800);
 
+  // Keep enough room for the side rail and a readable page on small screens.
+  GdkGeometry geometry = {};
+  geometry.min_width = 760;
+  geometry.min_height = 540;
+  gtk_window_set_geometry_hints(window, nullptr, &geometry, GDK_HINT_MIN_SIZE);
+
   // If you want to use a header bar, uncomment the following lines.
   // Header bars are commonly used in GNOME based desktop environments and
   // allow additional widgets to be added to the title bar.

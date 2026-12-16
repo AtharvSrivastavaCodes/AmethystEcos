@@ -40,5 +40,6 @@ abstract final class Format {
     return 'under a minute';
   }
 
-  static String memberCount(int count) => count == 1 ? '1 member' : '$count members';
+  static String memberCount(int count) =>
+      count == 1 ? '1 member' : '$count members';
 }

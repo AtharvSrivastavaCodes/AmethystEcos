@@ -44,8 +44,7 @@ class DeviceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final Color status = statusColor(device.status);
     final TextTheme text = Theme.of(context).textTheme;
-    final String detail =
-        '${device.platform.label} · ${lastSeenLabel(device)}';
+    final String detail = '${device.platform.label} · ${lastSeenLabel(device)}';
 
     return GlassPanel(
       onTap: onTap,
@@ -136,7 +135,9 @@ class DeviceCard extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'os: ${device.osVersion}',
+                        device.osVersion.isEmpty
+                            ? device.platform.label
+                            : device.osVersion,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.end,

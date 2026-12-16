@@ -49,15 +49,29 @@ app.*.map.json
 
 # Android/Gradle
 android/.gradle/
+android/.kotlin/
+android/app/.cxx/
 android/local.properties
 android/key.properties
 *.jks
 *.keystore
 
+# Local tooling and editor state
+.fvm/
+.agents/
+*.orig
+*.rej
+*.hprof
+
 # Flutter platform ephemeral folders
 windows/flutter/ephemeral/
 linux/flutter/ephemeral/
 macos/Flutter/ephemeral/
+
+# Native build scratch directories
+windows/build/
+linux/build/
+
 
 # CMake
 CMakeCache.txt

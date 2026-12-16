@@ -76,9 +76,27 @@ class _PulseDotState extends State<PulseDot>
   );
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.animate) _controller.repeat(reverse: true);
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimation();
+  }
+
+  @override
+  void didUpdateWidget(PulseDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncAnimation();
+  }
+
+  bool get _shouldAnimate =>
+      widget.animate &&
+      !(MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+
+  void _syncAnimation() {
+    if (_shouldAnimate && !_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    } else if (!_shouldAnimate && _controller.isAnimating) {
+      _controller.stop();
+    }
   }
 
   @override
@@ -105,7 +123,7 @@ class _PulseDotState extends State<PulseDot>
       ),
     );
 
-    if (!widget.animate) return dot;
+    if (!_shouldAnimate) return dot;
 
     return AnimatedBuilder(
       animation: _controller,

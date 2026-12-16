@@ -30,19 +30,22 @@ class _ScanRadarState extends State<ScanRadar>
     duration: const Duration(seconds: 3),
   );
 
+  bool get _shouldAnimate => widget.animate && widget.scanning;
+
   @override
   void initState() {
     super.initState();
-    if (widget.animate) _controller.repeat();
+    if (_shouldAnimate) _controller.repeat();
   }
 
   @override
   void didUpdateWidget(ScanRadar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.animate && !_controller.isAnimating) {
+    if (_shouldAnimate && !_controller.isAnimating) {
       _controller.repeat();
-    } else if (!widget.animate && _controller.isAnimating) {
+    } else if (!_shouldAnimate && _controller.isAnimating) {
       _controller.stop();
+      _controller.value = 0;
     }
   }
 
@@ -136,18 +139,16 @@ class _RadarPainter extends CustomPainter {
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.2
-          ..color = AmethystColors.amethyst.withValues(alpha: 0.18 * (1 - pulse)),
+          ..color = AmethystColors.amethyst.withValues(
+            alpha: 0.18 * (1 - pulse),
+          ),
       );
     }
 
     _paintDevices(canvas, center, radius);
 
     // Hub marker.
-    canvas.drawCircle(
-      center,
-      10,
-      Paint()..color = AmethystColors.amethystPale,
-    );
+    canvas.drawCircle(center, 10, Paint()..color = AmethystColors.amethystPale);
     canvas.drawCircle(
       center,
       18,
@@ -232,5 +233,5 @@ class _RadarPainter extends CustomPainter {
   bool shouldRepaint(_RadarPainter oldDelegate) =>
       oldDelegate.sweep != sweep ||
       oldDelegate.scanning != scanning ||
-      oldDelegate.devices.length != devices.length;
+      oldDelegate.devices != devices;
 }

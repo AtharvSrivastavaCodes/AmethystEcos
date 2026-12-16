@@ -99,7 +99,10 @@ class _CreateEcosystemSheetState extends State<_CreateEcosystemSheet> {
                       ),
                     ),
                     const SizedBox(height: 20),
-                    Text('Create ecosystem', style: text.headlineMedium?.copyWith(fontSize: 24)),
+                    Text(
+                      'Create ecosystem',
+                      style: text.headlineMedium?.copyWith(fontSize: 24),
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       'Give it a name, then invite the devices that belong in it.',
@@ -110,30 +113,50 @@ class _CreateEcosystemSheetState extends State<_CreateEcosystemSheet> {
                       controller: _name,
                       autofocus: false,
                       textInputAction: TextInputAction.done,
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _create(),
-                      style: const TextStyle(fontSize: 14, color: AmethystColors.textPrimary),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: AmethystColors.textPrimary,
+                      ),
                       decoration: InputDecoration(
                         hintText: 'e.g. My Workspace',
-                        hintStyle: const TextStyle(color: AmethystColors.textMuted),
+                        hintStyle: const TextStyle(
+                          color: AmethystColors.textMuted,
+                        ),
                         filled: true,
                         fillColor: Colors.white.withValues(alpha: 0.05),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 15,
+                        ),
                         enabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                          borderSide: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.12),
+                          ),
                         ),
                         focusedBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(14),
-                          borderSide: const BorderSide(color: AmethystColors.amethyst),
+                          borderSide: const BorderSide(
+                            color: AmethystColors.amethyst,
+                          ),
                         ),
                       ),
                     ),
                     const SizedBox(height: 18),
                     Row(
                       children: [
-                        const Icon(Icons.devices_other_rounded, size: 16, color: AmethystColors.amethystLight),
+                        const Icon(
+                          Icons.devices_other_rounded,
+                          size: 16,
+                          color: AmethystColors.amethystLight,
+                        ),
                         const SizedBox(width: 8),
-                        Text('Nearby devices', style: text.titleSmall?.copyWith(fontSize: 13)),
+                        Text(
+                          'Nearby devices',
+                          style: text.titleSmall?.copyWith(fontSize: 13),
+                        ),
                         const Spacer(),
                         if (controller.isScanning)
                           const StatusChip(
@@ -153,27 +176,40 @@ class _CreateEcosystemSheetState extends State<_CreateEcosystemSheet> {
                     Flexible(
                       child: others.isEmpty
                           ? Container(
-                              padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 16),
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 26,
+                                horizontal: 16,
+                              ),
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(16),
                                 color: Colors.white.withValues(alpha: 0.03),
-                                border: Border.all(color: Colors.white.withValues(alpha: 0.07)),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.07),
+                                ),
                               ),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(Icons.radar_rounded, size: 26, color: AmethystColors.textMuted),
+                                  const Icon(
+                                    Icons.radar_rounded,
+                                    size: 26,
+                                    color: AmethystColors.textMuted,
+                                  ),
                                   const SizedBox(height: 8),
                                   Text(
                                     'No other devices found yet',
-                                    style: text.titleSmall?.copyWith(fontSize: 13),
+                                    style: text.titleSmall?.copyWith(
+                                      fontSize: 13,
+                                    ),
                                   ),
                                   const SizedBox(height: 3),
                                   Text(
                                     'Open AmethystEcos on another device on this Wi-Fi. '
                                     'You can also create the ecosystem now and invite it later.',
                                     textAlign: TextAlign.center,
-                                    style: text.bodySmall?.copyWith(fontSize: 11.5),
+                                    style: text.bodySmall?.copyWith(
+                                      fontSize: 11.5,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -258,7 +294,11 @@ class _SelectableDevice extends StatelessWidget {
                 borderRadius: BorderRadius.circular(11),
                 color: AmethystColors.amethyst.withValues(alpha: 0.16),
               ),
-              child: Icon(device.platform.icon, size: 18, color: AmethystColors.amethystLight),
+              child: Icon(
+                device.platform.icon,
+                size: 18,
+                color: AmethystColors.amethystLight,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -269,7 +309,10 @@ class _SelectableDevice extends StatelessWidget {
                     device.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: text.titleSmall?.copyWith(fontSize: 13, color: AmethystColors.textPrimary),
+                    style: text.titleSmall?.copyWith(
+                      fontSize: 13,
+                      color: AmethystColors.textPrimary,
+                    ),
                   ),
                   Text(
                     '${device.platform.label} · ${device.status.label}',
@@ -281,7 +324,9 @@ class _SelectableDevice extends StatelessWidget {
             Icon(
               selected ? Icons.check_circle_rounded : Icons.circle_outlined,
               size: 20,
-              color: selected ? AmethystColors.amethyst : AmethystColors.textMuted,
+              color: selected
+                  ? AmethystColors.amethyst
+                  : AmethystColors.textMuted,
             ),
           ],
         ),

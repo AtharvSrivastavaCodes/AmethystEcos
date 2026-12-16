@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches AmethystColors.background so the native launch window does not
+         flash white before Flutter draws its first frame. -->
+    <color name="launch_background">#0A0716</color>
+</resources>
