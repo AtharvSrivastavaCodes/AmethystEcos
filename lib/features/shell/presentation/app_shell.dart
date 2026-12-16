@@ -8,6 +8,7 @@ import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../state/ecosystem_controller.dart';
 import '../../devices/presentation/devices_page.dart';
+import '../../ecosystems/presentation/ecosystem_navigation.dart';
 import '../../ecosystems/presentation/ecosystems_page.dart';
 import '../../invitations/presentation/invitations_page.dart';
 import '../../settings/presentation/settings_page.dart';
@@ -47,6 +48,20 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // Restore the last opened ecosystem workspace after a restart.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final EcosystemController controller = EcosystemScope.read(context);
+      final String? last = controller.lastEcosystemId;
+      if (last != null && controller.ecosystemById(last) != null) {
+        openEcosystem(context, last);
+      }
+    });
+  }
 
   void _select(int index) {
     if (index == _index) return;

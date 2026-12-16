@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/widgets/amethyst_backdrop.dart';
 import '../../../state/ecosystem_controller.dart';
+import '../../onboarding/presentation/onboarding_page.dart';
 import '../../shell/presentation/app_shell.dart';
 import 'splash_screen.dart';
 
@@ -50,9 +51,11 @@ class _SplashGateState extends State<SplashGate> {
         duration: const Duration(milliseconds: 600),
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
-        child: ready
-            ? const AppShell(key: ValueKey('shell'))
-            : const SplashScreen(key: ValueKey('splash')),
+        child: !ready
+            ? const SplashScreen(key: ValueKey('splash'))
+            : controller.needsOnboarding
+            ? const OnboardingPage(key: ValueKey('onboarding'))
+            : const AppShell(key: ValueKey('shell')),
       ),
     );
   }

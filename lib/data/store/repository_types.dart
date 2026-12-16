@@ -1,0 +1,101 @@
+import 'dart:io';
+
+import '../models/chat_message.dart';
+import '../models/ecosystem.dart';
+import '../models/ecosystem_device.dart';
+import '../models/invitation.dart';
+
+/// Everything the app needs to restore itself after a restart.
+class PersistedState {
+  PersistedState({
+    required this.ecosystems,
+    required this.invitations,
+    required this.settings,
+  });
+
+  final List<Ecosystem> ecosystems;
+  final List<Invitation> invitations;
+  final Map<String, Object?> settings;
+
+  static PersistedState empty() => PersistedState(
+    ecosystems: const [],
+    invitations: const [],
+    settings: const {},
+  );
+}
+
+/// Metadata row for one stored message, used for indexes and sync cursors.
+class MessageMeta {
+  const MessageMeta({
+    required this.id,
+    required this.senderId,
+    required this.seq,
+    required this.createdAtMs,
+  });
+
+  final String id;
+  final String senderId;
+  final int seq;
+  final int createdAtMs;
+}
+
+/// Local persistence contract shared by the SQLite (native) and in-memory
+/// (web preview) implementations.
+abstract interface class AppRepository {
+  File get identityFile;
+
+  Future<PersistedState> loadState();
+
+  Future<void> saveState({
+    required Iterable<Ecosystem> ecosystems,
+    required Iterable<Invitation> invitations,
+    required Map<String, Object?> settings,
+  });
+
+  Future<void> close();
+
+  Future<void> appendMessage(ChatMessage message);
+
+  Future<bool> containsMessage(String ecosystemId, String messageId);
+
+  Future<void> updateMessageStatus(
+    String ecosystemId,
+    String messageId,
+    MessageStatus status,
+  );
+
+  Future<List<ChatMessage>> loadLatest(
+    String ecosystemId, {
+    required String mineDeviceId,
+    int limit = 60,
+  });
+
+  Future<List<ChatMessage>> loadOlder(
+    String ecosystemId, {
+    required String mineDeviceId,
+    required String oldestId,
+    int limit = 60,
+  });
+
+  Future<List<MessageMeta>> loadMessageIndex(String ecosystemId);
+
+  Future<Map<String, int>> maxSequences(String ecosystemId);
+
+  Future<List<ChatMessage>> messagesAfter(
+    String ecosystemId,
+    String senderId,
+    int afterSeq, {
+    required String mineDeviceId,
+    int limit = 200,
+  });
+
+  Future<void> deleteMessages(String ecosystemId);
+
+  Future<Map<String, int>> loadSyncCursors(String ecosystemId);
+
+  Future<void> upsertKnownDevice(EcosystemDevice device);
+
+  Future<List<EcosystemDevice>> loadKnownDevices();
+
+  Future<void> pruneKnownDevices({int olderThanDays = 7});
+}

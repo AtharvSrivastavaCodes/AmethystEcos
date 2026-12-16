@@ -5,6 +5,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../data/models/ecosystem.dart';
 import '../../../data/models/ecosystem_device.dart';
 import '../../../data/models/invitation.dart';
+import '../../../data/net/network_info.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../shared/widgets/glow_button.dart';
 import '../../../shared/widgets/page_layout.dart';
@@ -107,7 +108,26 @@ class _DevicesPageState extends State<DevicesPage> {
             ),
           ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                controller.network?.summary ?? 'Checking local network…',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodySmall?.copyWith(fontSize: 11.5),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: () => _connectManually(context, controller),
+              icon: const Icon(Icons.link_rounded, size: 17),
+              label: const Text('Connect by address'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -194,6 +214,88 @@ class _DevicesPageState extends State<DevicesPage> {
       ],
     );
   }
+}
+
+Future<void> _connectManually(
+  BuildContext context,
+  EcosystemController controller,
+) async {
+  final TextEditingController field = TextEditingController();
+  String? error;
+  await showDialog<void>(
+    context: context,
+    builder: (BuildContext dialogContext) => StatefulBuilder(
+      builder: (BuildContext context, StateSetter setState) => AlertDialog(
+        title: const Text('Connect by address'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Use this when broadcast discovery is blocked by the network. '
+              'Enter the address and listening port shown in Settings on the '
+              'other device, for example 192.168.1.24:45123.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: field,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Host:port',
+                errorText: error,
+              ),
+              onSubmitted: (_) => _submitEndpoint(
+                field.text,
+                controller,
+                dialogContext,
+                (String? value) => setState(() => error = value),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => _submitEndpoint(
+              field.text,
+              controller,
+              dialogContext,
+              (String? value) => setState(() => error = value),
+            ),
+            child: const Text('Connect'),
+          ),
+        ],
+      ),
+    ),
+  );
+  field.dispose();
+}
+
+Future<void> _submitEndpoint(
+  String input,
+  EcosystemController controller,
+  BuildContext dialogContext,
+  ValueChanged<String?> setError,
+) async {
+  final ({String host, int port})? endpoint = NetworkInfoService.parseEndpoint(
+    input,
+  );
+  if (endpoint == null) {
+    setError('Enter an address like 192.168.1.24:45123');
+    return;
+  }
+  final bool started = await controller.connectToEndpoint(
+    endpoint.host,
+    endpoint.port,
+  );
+  if (!started) {
+    setError('Could not start the connection. Check the address.');
+    return;
+  }
+  if (dialogContext.mounted) Navigator.of(dialogContext).pop();
 }
 
 /// Details for one device plus a shortcut into the invite flow.

@@ -98,7 +98,20 @@ class SettingsPage extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 18),
-              _InfoRow(label: 'Name', value: controller.deviceName),
+              Row(
+                children: [
+                  Expanded(
+                    child: _InfoRow(
+                      label: 'Name',
+                      value: controller.deviceName,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _renameDevice(context, controller),
+                    child: const Text('Rename'),
+                  ),
+                ],
+              ),
               _InfoRow(
                 label: 'Platform',
                 value: controller.devicePlatform.label,
@@ -117,6 +130,70 @@ class SettingsPage extends StatelessWidget {
                 'Your Ed25519 identity is created once and stored on this device. '
                 'Only its public half is shared over the local network; it is '
                 'never uploaded anywhere. Changing networks does not change it.',
+                style: text.bodySmall?.copyWith(fontSize: 11.5),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        GlassPanel(
+          padding: const EdgeInsets.all(20),
+          borderRadius: 24,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.lan_rounded,
+                    size: 17,
+                    color: AmethystColors.amethystLight,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Local network',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.titleMedium,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: controller.refreshNetwork,
+                    child: const Text('Refresh'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                controller.network?.summary ?? 'Checking interfaces…',
+                style: text.bodySmall?.copyWith(
+                  fontSize: 12.5,
+                  color: AmethystColors.textPrimary,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (controller.network?.error != null)
+                Text(
+                  controller.network!.error!,
+                  style: text.bodySmall?.copyWith(fontSize: 11.5),
+                )
+              else
+                for (final interface
+                    in controller.network?.interfaces ?? const [])
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      '${interface.name} · ${interface.label}',
+                      style: text.bodySmall?.copyWith(fontSize: 11.5),
+                    ),
+                  ),
+              const SizedBox(height: 4),
+              Text(
+                'Interface names and addresses come from the operating system. '
+                'SSID, Wi-Fi state and subnet masks need native platform APIs '
+                'and are not shown here.',
                 style: text.bodySmall?.copyWith(fontSize: 11.5),
               ),
             ],
@@ -222,6 +299,50 @@ class _SettingsToggle extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _renameDevice(
+  BuildContext context,
+  EcosystemController controller,
+) async {
+  final TextEditingController field = TextEditingController(
+    text: controller.deviceName,
+  );
+  await showDialog<void>(
+    context: context,
+    builder: (BuildContext dialogContext) => AlertDialog(
+      title: const Text('Rename this device'),
+      content: TextField(
+        controller: field,
+        autofocus: true,
+        maxLength: 40,
+        decoration: const InputDecoration(
+          labelText: 'Device name',
+          helperText: 'The device ID and keys do not change.',
+        ),
+        onSubmitted: (String value) async {
+          if (value.trim().isEmpty) return;
+          await controller.renameDevice(value);
+          if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+        },
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () async {
+            if (field.text.trim().isEmpty) return;
+            await controller.renameDevice(field.text);
+            if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
+  field.dispose();
 }
 
 class _InfoRow extends StatelessWidget {

@@ -5,6 +5,7 @@ import 'dart:io';
 import '../../core/platform/app_platform.dart';
 import '../identity/local_identity.dart';
 import '../models/ecosystem_device.dart';
+import 'network_info.dart';
 import 'protocol.dart';
 
 /// The UDP presence beacon of one device.
@@ -144,7 +145,7 @@ class LanDiscovery {
     if (socket == null || !_running) return;
     final List<int> bytes = utf8.encode(jsonEncode(buildBeacon()));
     final Set<String> targets = {'255.255.255.255', '127.0.0.1'};
-    _interfaceBroadcasts().then((List<String> addresses) {
+    NetworkInfoService.broadcastTargets().then((List<String> addresses) {
       targets.addAll(addresses);
       if (!_running) return;
       for (final String target in targets) {
@@ -159,26 +160,5 @@ class LanDiscovery {
         }
       }
     });
-  }
-
-  static Future<List<String>> _interfaceBroadcasts() async {
-    try {
-      final List<NetworkInterface> interfaces = await NetworkInterface.list(
-        type: InternetAddressType.IPv4,
-        includeLoopback: false,
-      );
-      final List<String> broadcasts = [];
-      for (final NetworkInterface interface in interfaces) {
-        for (final InternetAddress address in interface.addresses) {
-          final List<String> parts = address.address.split('.');
-          if (parts.length != 4) continue;
-          parts[3] = '255';
-          broadcasts.add(parts.join('.'));
-        }
-      }
-      return broadcasts;
-    } on Object {
-      return const [];
-    }
   }
 }

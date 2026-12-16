@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:amethystecos/app.dart';
+import 'package:amethystecos/data/identity/secret_store.dart';
 import 'package:amethystecos/data/models/ecosystem.dart';
 import 'package:amethystecos/state/ecosystem_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ void main() {
     directory = await Directory.systemTemp.createTemp('amethyst_app_test');
     controller = EcosystemController(
       storageDirectory: directory,
+      secretStore: MemorySecretStore(),
       enableMesh: false,
     );
     await controller.initialize();

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:amethystecos/data/identity/secret_store.dart';
 import 'package:amethystecos/data/models/chat_message.dart';
 import 'package:amethystecos/data/models/ecosystem.dart';
 import 'package:amethystecos/data/models/invitation.dart';
@@ -28,11 +29,17 @@ void main() {
   late EcosystemController a;
   late EcosystemController b;
   late Map<String, LanMesh> meshes;
+  late Map<String, MemorySecretStore> stores;
   late List<EcosystemController> controllers;
 
   Future<EcosystemController> start(Directory directory) async {
+    final MemorySecretStore store = stores.putIfAbsent(
+      directory.path,
+      MemorySecretStore.new,
+    );
     final EcosystemController controller = EcosystemController(
       storageDirectory: directory,
+      secretStore: store,
       meshBuilder: (identity) {
         final LanMesh mesh = LanMesh(
           identity: identity,
@@ -47,19 +54,12 @@ void main() {
     return controller;
   }
 
-  setUp(() async {
-    dirA = await Directory.systemTemp.createTemp('amethyst_sync_a');
-    dirB = await Directory.systemTemp.createTemp('amethyst_sync_b');
-    meshes = {};
-    controllers = [];
-    a = await start(dirA);
-    b = await start(dirB);
-
+  Future<void> connect(EcosystemController x, EcosystemController y) async {
     // The device with the smaller ID always initiates, so connect that side.
-    final EcosystemController dialer = a.deviceId.compareTo(b.deviceId) < 0
-        ? a
-        : b;
-    final EcosystemController listener = identical(dialer, a) ? b : a;
+    final EcosystemController dialer = x.deviceId.compareTo(y.deviceId) < 0
+        ? x
+        : y;
+    final EcosystemController listener = identical(dialer, x) ? y : x;
     final LanMesh dialerMesh = meshes[dialer.deviceId]!;
     final int? port = meshes[listener.deviceId]?.port;
     expect(port, isNotNull);
@@ -67,11 +67,22 @@ void main() {
 
     await waitFor(
       () =>
-          a.isConnected(b.deviceId) &&
-          b.isConnected(a.deviceId) &&
-          a.deviceFor(b.deviceId) != null,
+          x.isConnected(y.deviceId) &&
+          y.isConnected(x.deviceId) &&
+          x.deviceFor(y.deviceId) != null,
       reason: 'authenticated loopback connection',
     );
+  }
+
+  setUp(() async {
+    dirA = await Directory.systemTemp.createTemp('amethyst_sync_a');
+    dirB = await Directory.systemTemp.createTemp('amethyst_sync_b');
+    meshes = {};
+    stores = {};
+    controllers = [];
+    a = await start(dirA);
+    b = await start(dirB);
+    await connect(a, b);
   });
 
   tearDown(() async {
@@ -134,6 +145,7 @@ void main() {
 
     final EcosystemController restarted = EcosystemController(
       storageDirectory: dirA,
+      secretStore: stores[dirA.path],
       enableMesh: false,
     );
     controllers.add(restarted);
@@ -148,6 +160,74 @@ void main() {
     expect(
       restarted.messagesFor(ecosystemId).single.body,
       'Hello from the other shard',
+    );
+  });
+
+  test('a message written offline syncs after reconnect without duplicates', () async {
+    final Ecosystem? created = await a.createEcosystem(
+      name: 'Sync Lab',
+      deviceIds: [b.deviceId],
+    );
+    final String ecosystemId = created!.id;
+    final String bId = b.deviceId;
+
+    await waitFor(() => b.incomingInvitations.isNotEmpty);
+    await b.acceptInvitation(b.incomingInvitations.single.id);
+    await waitFor(() => a.ecosystemById(ecosystemId)?.contains(bId) ?? false);
+
+    // B goes offline.
+    b.dispose();
+    controllers.remove(b);
+    await waitFor(() => !a.isConnected(bId), reason: 'b disconnected');
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+
+    // B starts without networking and writes a message.
+    final EcosystemController offline = EcosystemController(
+      storageDirectory: dirB,
+      secretStore: stores[dirB.path],
+      enableMesh: false,
+    );
+    controllers.add(offline);
+    await offline.initialize();
+    expect(offline.ecosystemById(ecosystemId), isNotNull);
+    await offline.sendMessage(ecosystemId, 'Written while offline');
+    expect(offline.messagesFor(ecosystemId).last.status, MessageStatus.queued);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    offline.dispose();
+    controllers.remove(offline);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+
+    // B returns with networking. The sync exchange pushes the missing message.
+    final EcosystemController online = await start(dirB);
+    await connect(a, online);
+    await a.openTable(ecosystemId);
+    await online.openTable(ecosystemId);
+
+    await waitFor(
+      () => a
+          .messagesFor(ecosystemId)
+          .any((ChatMessage m) => m.body == 'Written while offline'),
+      reason: 'offline message to sync to A',
+    );
+    await waitFor(
+      () => online
+          .messagesFor(ecosystemId)
+          .any((ChatMessage m) => m.status == MessageStatus.delivered),
+      reason: 'delivery ack after sync',
+    );
+    expect(
+      a
+          .messagesFor(ecosystemId)
+          .where((ChatMessage m) => m.body == 'Written while offline')
+          .length,
+      1,
+    );
+    expect(
+      online
+          .messagesFor(ecosystemId)
+          .where((ChatMessage m) => m.body == 'Written while offline')
+          .length,
+      1,
     );
   });
 }

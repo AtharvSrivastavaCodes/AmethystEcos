@@ -8,7 +8,9 @@ enum MessageKind { text }
 /// One message in an ecosystem's Amethyst Table.
 ///
 /// [kind] is stored as a string so future content types (files, camera frames)
-/// can be added without changing the persisted format.
+/// can be added without changing the persisted format. [seq] is the sender's
+/// monotonic per-ecosystem sequence number, used for sync cursors so missing
+/// messages are found without relying on timestamps alone.
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -21,6 +23,8 @@ class ChatMessage {
     this.kind = MessageKind.text,
     this.status = MessageStatus.queued,
     this.mine = false,
+    this.seq = 0,
+    this.protocolVersion = 1,
   });
 
   final String id;
@@ -35,6 +39,12 @@ class ChatMessage {
   /// True for messages authored on this device.
   final bool mine;
 
+  /// Sender-local sequence number, starting at 1.
+  final int seq;
+
+  /// Protocol version the message was written with.
+  final int protocolVersion;
+
   ChatMessage copyWith({MessageStatus? status}) {
     return ChatMessage(
       id: id,
@@ -46,6 +56,8 @@ class ChatMessage {
       kind: kind,
       status: status ?? this.status,
       mine: mine,
+      seq: seq,
+      protocolVersion: protocolVersion,
     );
   }
 
@@ -58,6 +70,8 @@ class ChatMessage {
     'kind': kind.name,
     'body': body,
     'status': status.name,
+    'seq': seq,
+    'protocolVersion': protocolVersion,
   };
 
   factory ChatMessage.fromJson(
@@ -83,6 +97,8 @@ class ChatMessage {
         orElse: () => MessageStatus.sent,
       ),
       mine: mineDeviceId != null && mineDeviceId == senderId,
+      seq: (json['seq'] as num?)?.toInt() ?? 0,
+      protocolVersion: (json['protocolVersion'] as num?)?.toInt() ?? 1,
     );
   }
 }

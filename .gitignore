@@ -92,6 +92,31 @@ cmake_install.cmake
 .env.*
 !.env.example
 *.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+key.properties
+android/key.properties
+secrets/
+*.secret
+
+# Local application data and databases (never commit runtime state)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.db-journal
+*.jsonl
+/amethystecos.db
+/messages/
+/data/
+/local_data/
+*.log
+logs/
+runtime_data/
 
 # Widget preview related
 .widget_preview/

@@ -9,6 +9,7 @@ import '../models/ecosystem_device.dart';
 import 'lan_discovery.dart';
 import 'peer_channel.dart';
 import 'protocol.dart';
+import 'secure_channel.dart';
 
 /// Events produced by the local mesh, independent of Flutter widgets.
 sealed class MeshEvent {
@@ -52,10 +53,15 @@ final class MeshNotice extends MeshEvent {
 }
 
 class _PeerSession {
-  _PeerSession({required this.channel, required this.device});
+  _PeerSession({
+    required this.channel,
+    required this.device,
+    required this.cipher,
+  });
 
   final PeerChannel channel;
   final EcosystemDevice device;
+  final SessionCipher cipher;
 }
 
 /// UDP discovery plus authenticated TCP connections to the devices on the
@@ -262,7 +268,9 @@ class LanMesh {
     PeerChannel channel, {
     DiscoveredPeer? expected,
   }) async {
-    bool authenticated = false;
+    final EphemeralKey ephemeral = await EphemeralKey.generate();
+    bool helloVerified = false;
+    SessionCipher? cipher;
     String? peerId;
     List<int>? peerKey;
     String peerName = 'Amethyst device';
@@ -286,8 +294,23 @@ class LanMesh {
 
     sendHello();
 
-    Future<void> onFrame(Map<String, Object?> frame) async {
-      if (peerId == null) {
+    Future<void> onLine(String line) async {
+      if (channel.isClosed) return;
+      Map<String, Object?>? frame;
+      try {
+        final Object? decoded = jsonDecode(line);
+        if (decoded is Map) frame = Map<String, Object?>.from(decoded);
+      } on Object {
+        frame = null;
+      }
+      if (frame == null) {
+        await channel.close();
+        return;
+      }
+
+      if (!helloVerified) {
+        // The first line must be the peer's hello and must match the key
+        // fingerprint that forms its device ID.
         final List<int>? key = await _readHello(frame, channel, expected);
         if (key == null) {
           await channel.close();
@@ -301,34 +324,81 @@ class LanMesh {
             : 'Amethyst device';
         peerPlatform = AppPlatformInfo.fromStorageKey(frame['p'] as String?);
         peerOs = (frame['o'] as String?) ?? '';
+        helloVerified = true;
 
+        // The signed auth frame proves possession of the identity key and
+        // carries the ephemeral X25519 key used for the encrypted session.
         channel.sendRaw(
           await identity.crypto.signFrame(
             type: 'auth',
             timestampMs: DateTime.now().millisecondsSinceEpoch,
             nonce: Wire.randomNonce(),
-            body: const <String, Object?>{},
+            body: <String, Object?>{
+              'epk': ephemeral.publicKeyBase64,
+              'v': Wire.version,
+            },
           ),
         );
         return;
       }
 
-      final IncomingFrame? verified = await verifyIncomingFrame(
-        raw: frame,
-        senderPublicKey: peerKey!,
-        guard: _guard,
-      );
+      final IncomingFrame? verified;
+      if (cipher == null) {
+        // Plain-text auth frame: verify signature, nonce and freshness.
+        verified = await verifyIncomingFrame(
+          raw: frame,
+          senderPublicKey: peerKey!,
+          guard: _guard,
+        );
+      } else {
+        final SessionCipher active = cipher!;
+        final Map<String, Object?>? clear = await active.decrypt(line);
+        if (clear == null) {
+          await channel.close();
+          return;
+        }
+        verified = await verifyIncomingFrame(
+          raw: clear,
+          senderPublicKey: peerKey!,
+          guard: _guard,
+        );
+      }
       if (verified == null) {
         await channel.close();
         return;
       }
 
-      if (!authenticated) {
-        if (verified.type != 'auth') {
+      if (cipher == null) {
+        if (verified.type != 'auth' ||
+            (verified.integer('v') ?? 0) != Wire.version) {
           await channel.close();
           return;
         }
-        authenticated = true;
+        final String? epkText = verified.string('epk');
+        if (epkText == null) {
+          await channel.close();
+          return;
+        }
+        List<int> peerEphemeral;
+        try {
+          peerEphemeral = base64Decode(epkText);
+        } on Object {
+          await channel.close();
+          return;
+        }
+        if (peerEphemeral.length != 32) {
+          await channel.close();
+          return;
+        }
+        final SessionCipher derived = await SessionCipher.derive(
+          own: ephemeral,
+          peerPublicKey: peerEphemeral,
+          ownDeviceId: identity.deviceId,
+          peerDeviceId: peerId!,
+          initiator: !channel.inbound,
+        );
+        cipher = derived;
+
         final String id = peerId!;
         if (_sessions.containsKey(id)) {
           await channel.close();
@@ -343,7 +413,11 @@ class LanMesh {
           ipAddress: channel.remoteAddress,
           publicKeyBase64: peerKeyBase64,
         );
-        _sessions[id] = _PeerSession(channel: channel, device: device);
+        _sessions[id] = _PeerSession(
+          channel: channel,
+          device: device,
+          cipher: derived,
+        );
         _events.add(MeshPeerConnected(device));
         return;
       }
@@ -351,15 +425,15 @@ class LanMesh {
       _events.add(MeshFrame(peerId!, verified));
     }
 
-    // Frames are handled in order; signature verification is asynchronous and
-    // must not let a later frame overtake an earlier one.
+    // Lines are handled in order; signature and decryption steps are
+    // asynchronous and must not let a later frame overtake an earlier one.
     Future<void> chain = Future<void>.value();
-    channel.frames.listen(
-      (Map<String, Object?> frame) {
+    channel.lines.listen(
+      (String line) {
         chain = chain
             .then((_) async {
               if (channel.isClosed) return;
-              await onFrame(frame);
+              await onLine(line);
             })
             .catchError((Object _) async {
               await channel.close();
@@ -449,13 +523,17 @@ class LanMesh {
   ) async {
     final _PeerSession? session = _sessions[deviceId];
     if (session == null || session.channel.isClosed) return false;
-    final String frame = await identity.crypto.signFrame(
+    final String signed = await identity.crypto.signFrame(
       type: type,
       timestampMs: DateTime.now().millisecondsSinceEpoch,
       nonce: Wire.randomNonce(),
       body: body,
     );
-    final bool sent = session.channel.sendRaw(frame);
+    final Map<String, Object?> frame = Map<String, Object?>.from(
+      jsonDecode(signed) as Map,
+    );
+    final String sealed = await session.cipher.encrypt(frame);
+    final bool sent = session.channel.sendRaw(sealed);
     if (!sent) _dropSession(deviceId);
     return sent;
   }

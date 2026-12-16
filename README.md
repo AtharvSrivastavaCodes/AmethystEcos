@@ -5,112 +5,432 @@
 <h1 align="center">AmethystEcos</h1>
 
 <p align="center">
-  Grow a local device ecosystem from the devices on one Wi-Fi network.<br/>
+  A local-first ecosystem platform for the devices on one Wi-Fi network.<br/>
   Windows · Linux (.deb, .rpm) · Android
 </p>
 
 ---
 
-## What this is
+## What AmethystEcos is
 
-AmethystEcos connects the devices on a local network without an account, a
-server or an internet connection. One device creates an **ecosystem**, invites
-other devices into it, and every ecosystem gets its own private **Amethyst
-Table** conversation.
+AmethystEcos lets devices on the same local network find each other, form
+independent **ecosystems**, and talk in a private **Amethyst Table** chat for
+each ecosystem. It needs no account, no cloud database, no external server and
+no internet connection for its core functions.
 
-Membership is per ecosystem. Being on the same Wi-Fi, or having paired before,
-never grants access: a device joins only by accepting an invitation.
+One device can be in many ecosystems at once. Each ecosystem has its own
+members, membership revision, invitations and chat history. Joining or changing
+one ecosystem never changes another.
 
-This is now a working local-first app, not a UI mock. Discovery, identity,
-invitations and chat are real; see [Architecture](#architecture) for the
-boundaries and [Limitations](#limitations) for what is not built yet.
+The app does not use Google OAuth, Supabase, cloud messaging or simulated
+devices. Every device, connection, invitation and message comes from the local
+runtime state.
 
-## Features
+## Core concepts
 
-- **Real LAN discovery** — UDP broadcast beacons on port 45231, no internet,
-  no cloud and no continuous background scanning.
-- **Persistent device identity** — an Ed25519 key pair created once per
-  installation. The device ID is the fingerprint of the public key, so an IP
-  address is never treated as identity.
-- **Signed transport** — newline-delimited JSON over TCP, every frame signed.
-  Tampered, replayed and stale frames are rejected.
-- **Independent ecosystems** — a device can be in any number of ecosystems;
-  each has its own members, revision and conversation.
-- **Invitations** — unique IDs, 24-hour expiry, cancel, decline, dedupe,
-  persisted across restarts, and resent when the peer reconnects.
-- **Amethyst Table** — one isolated chat per ecosystem with sender, timestamp,
-  delivery acks, offline queue/retry, duplicate suppression and paginated
-  history (60 messages per page).
-- **Local persistence** — identity seed, ecosystems, invitations and settings
-  in JSON; messages in an append-only JSONL log per ecosystem.
-- **Responsive shell** — glass side rail on desktop, bottom bar on phones.
-
-## Design
-
-The look comes from a Minecraft amethyst shard:
-
-| Token | Colour | Use |
-| --- | --- | --- |
-| Void | `#0A0716` | App background |
-| Amethyst deep | `#4A2792` | Crystal shadow, glows |
-| Amethyst | `#9B6BFF` | Primary accent, focus |
-| Amethyst light | `#D4BDFF` | Icons, labels |
-| Bloom | `#E47BFF` | Secondary accent |
-| Glint | `#7FE7F5` | Live / scanning states |
-
-Dark glass morphism, soft depth and smooth motion: frosted panels, light
-borders, a drifting backdrop, a rotating crystal and a radar sweep. Motion is a
-setting, not a hard-coded effect.
-
-The logo is painted in Dart (`AmethystShardPainter`), so it stays crisp at any
-size; launcher icons are generated from the same painter.
-
-## Screens
-
-| Screen | What it shows |
+| Concept | Meaning |
 | --- | --- |
-| Splash | The shard forms while identity and storage load |
-| Ecosystems | Every ecosystem on this device, online members, unread counts, new-ecosystem flow |
-| Devices | Radar, status filters, the devices found on this Wi-Fi, invite action |
-| Invitations | Incoming invitations with accept/decline, and sent invitations with cancel |
-| Ecosystem detail | Members, pending invites, rename/remove/leave/delete, link to its table |
-| Amethyst Table | That ecosystem's conversation, delivery state, older-history loading |
-| Settings | Scan-on-open, motion, in-app notification banners, local identity and build info |
+| Device identity | A persistent Ed25519 key pair. The device ID is a 128-bit fingerprint of the public key, not an IP address or hostname. |
+| Discovery | Each running app broadcasts a UDP beacon on port 45231 every 4 seconds. Beacons are untrusted hints. |
+| Trust | Discovery does not grant access. Devices exchange signed frames after a public-key handshake, and membership only starts after an invitation is accepted. |
+| Ecosystem | A named group with its own UUID, creator, revision, member list and chat history. |
+| Invitation | An authenticated request for one device to join one ecosystem. It expires after 24 hours and can be accepted, declined, cancelled or ignored. |
+| Amethyst Table | The chat for one ecosystem. Each ecosystem has its own table and local history. |
+| Roles | The creator administers invitations, renames, member removal and deletion. Other devices are members. |
 
-## Requirements
+## Device identity
 
-- Flutter 3.50 or newer (Dart 3.14). Material widgets come from the
-  `material_ui` package that ships with it (`package:flutter/material.dart` is
-  deprecated in 3.50).
-- Windows: Visual Studio with the Desktop C++ workload
-- Linux: `clang`, `cmake`, `ninja`, GTK 3
-- Android: Android SDK 36+, a device or emulator
+On first launch the app:
 
-## Run
+1. Loads or creates the operating system's application-support directory.
+2. Generates an Ed25519 key pair and a persistent device ID.
+3. Stores the private seed in the platform secure store through
+   `flutter_secure_storage`:
+   - Android: Keystore-backed encrypted storage (minSdk 24).
+   - Windows: Windows Credential Manager / DPAPI path in the plugin.
+   - Linux: Secret Service (libsecret). A running keyring daemon is required.
+   - macOS: Keychain (project files are present, not a target in this pass).
+4. Writes public metadata to `identity.json`: device ID, display name, platform,
+   OS string, app version, protocol version, creation time, last-seen time and
+   public key. The seed is never written to this file.
+5. Persists app state in SQLite and starts the network listener.
+
+If secure storage is unavailable, the app reports an error instead of writing
+the private key to a plain file. Older installations that still have a `seed`
+in `identity.json` are migrated once: the seed is moved into secure storage and
+removed from the JSON file.
+
+The device can be renamed in **Settings → This device → Rename**. Renaming does
+not change the device ID, keys or ecosystems. The new name is saved and sent in
+membership updates.
+
+Identity does not depend on IP address, MAC address, hostname or SSID.
+Reconnecting to Wi-Fi or restarting the app preserves it. Reinstalling the app
+creates a new installation identity.
+
+Structured identity fields:
+
+- `device_id`, `device_name`, `platform`
+- `device_public_key`, private key seed in secure storage
+- `app_version`, `protocol_version`
+- `first_registered_at` (`createdAt`), `last_seen_at`
+
+## Network and discovery
+
+### Transport
+
+- **Discovery:** UDP IPv4 broadcast and per-interface directed broadcast on port
+  45231. The beacon contains only the app tag, protocol version, device ID,
+  display name, platform, OS string, TCP listener port and public key.
+- **Connection:** TCP listener on an ephemeral port in each app instance.
+- **Handshake:** the device with the lexicographically smaller device ID always
+  dials, which prevents duplicate connections. Both sides send a `hello` with
+  their public key; the receiver checks that the key fingerprints to the claimed
+  device ID, then both sides send a signed `auth` frame.
+- **Frames:** newline-delimited JSON. Every frame after `hello` carries type,
+  sender ID, timestamp, random nonce, body and Ed25519 signature. Frames older
+  than 5 minutes, with a reused nonce, or with a bad signature are rejected.
+- **Forwarding:** connected members relay valid messages to other connected
+  members, so chat does not depend on the creator being online.
+
+### Network interface diagnostics
+
+`NetworkInfoService` enumerates local interfaces through `dart:io` and exposes
+interface names, IPv4/IPv6 addresses and /24 broadcast hints. The Devices tab
+and Settings show the current snapshot and an error if enumeration fails.
+Discovery uses the same service for directed broadcast targets.
+
+`dart:io` does not expose subnet masks, SSID, Wi-Fi association state or adapter
+type. The app therefore does not claim to know them. Native Linux
+(NetworkManager), Windows (WLAN API) and Android (ConnectivityManager/WifiManager/
+NSD) adapters are identified as future platform work; the current transport
+works on all three targets through sockets.
+
+### Discovery fallback
+
+If a router blocks broadcast, use **Devices → Connect by address** and enter the
+other device's `host:port` (the listening port is shown in Settings). The
+handshake and authentication are identical to beacon-driven connections.
+
+The app does not scan subnets or send traffic outside the local network.
+
+### Presence
+
+A device stays in the known-device list after it goes offline. Known devices are
+stored in SQLite and reload after a restart as offline hints. A device is only
+shown online while recent discovery beacons or a live authenticated connection
+prove it is reachable. Old known devices are pruned after 7 days.
+
+## Invitations and pairing
+
+Creating an ecosystem:
+
+1. Generates a unique ecosystem ID (`eco_...`).
+2. Adds the creator as the first member.
+3. Creates one invitation per selected discovered device and sends it over a
+   signed connection when available.
+4. Shows the invitation as pending until the recipient answers.
+
+An invitation includes invitation ID, ecosystem ID and name, inviter device ID
+and name, target device ID, creation and expiry times, membership revision,
+creator fields, a member snapshot and protocol version. The invitation frame is
+signed by the inviter, so the recipient verifies the sender before showing it.
+
+On the recipient, the invitation appears in **Invitations**. Accepting adds the
+recipient to that one ecosystem and sends a signed `inviteAccept` frame. The
+inviter verifies that the accepting device ID matches the inviter's target
+before adding the member and broadcasting the new membership revision.
+
+Invitation states are pending, accepted, declined/removed, cancelled and
+expired. Pending invitations expire after 24 hours and are pruned. Accepted
+invitations stay until the inviter confirms membership, so accepting while
+offline can be resent after reconnect. Duplicate invitations for the same
+ecosystem and device are ignored.
+
+## Ecosystems
+
+Each ecosystem stores:
+
+- `ecosystem_id`, `ecosystem_name`
+- `creator_device_id`, `creation_timestamp`
+- `revision` (monotonic membership version)
+- members (device ID, display name, platform, joined time)
+- status derived from local membership and online presence
+- schema/protocol version in the database and frames
+
+The local device can create many ecosystems, join many ecosystems, leave one,
+rename one it created, remove members (creator only), or delete one it created.
+Membership changes from peers are accepted only from current members, only if
+the creator and creation time match, and only if the revision is not older.
+Only the creator's rename is accepted. Leaving or deleting one ecosystem
+removes only that ecosystem's local data.
+
+The shell lists all ecosystems with member counts, online members, unread
+counts and pending invitations. Selecting an ecosystem opens its workspace and
+its own Amethyst Table. Switching ecosystems never mixes messages because the
+controller keys messages, indexes and caches by ecosystem ID and the database
+stores an `ecosystem_id` on every message row.
+
+The last selected ecosystem is not yet persisted; switching happens from the
+in-app ecosystem list or navigation rail.
+
+## Amethyst Table and message synchronization
+
+Every ecosystem has an independent table.
+
+Message fields:
+
+- `message_id` (random ID)
+- `ecosystem_id`
+- `sender_device_id`
+- `sender_display_name` snapshot
+- `message_type` (`text` today)
+- `message_content`
+- `created_at` (UTC epoch milliseconds internally, formatted locally)
+- `sender_sequence_number` (`seq`, starting at 1 per sender per ecosystem)
+- `protocol_version`
+- delivery status (`queued`, `sent`, `delivered`)
+
+Sending a message stores it in SQLite before any network send. It is shown
+optimistically as queued or sent, then marked delivered when a member returns a
+signed `ack`. Messages are rejected unless the sender is a current member of
+that ecosystem, the protocol version matches, and the sequence number is valid.
+A sender cannot reuse a sequence number for a different message ID.
+
+Deduplication is idempotent by message ID, checked against the full local
+message index in SQLite, not only the open page. A repeated message is not
+stored again; it is acknowledged so the sender can stop retrying.
+
+Synchronization on connect:
+
+1. Both peers exchange `syncState` with the highest stored sequence number per
+   sender for each shared ecosystem. Only shared ecosystems are listed.
+2. For each sender where the peer reports a lower sequence than local data, the
+   local device sends the missing messages in sequence order.
+3. The exchange runs in both directions, so offline messages and missed history
+   heal after reconnect.
+4. Reconnecting peers also resend membership, pending/accepted invitations and
+   queued messages.
+
+Limits: there is no always-online relay. A message reaches an offline member
+only when that member later reconnects to a device that kept the message. There
+is no background delivery service.
+
+## Local storage
+
+SQLite is the database on Linux, Windows, macOS and Android, opened from the
+application-support directory (`<app support>/amethystecos/amethystecos.db`).
+It is never stored in the Git repository or source folders. The Chrome preview
+uses an in-memory implementation because browsers cannot open the SQLite FFI
+library; it does not persist across page reloads.
+
+Schema version 1 contains:
+
+- `settings` — local preferences as JSON values.
+- `ecosystems` — id, name, creator, creation time, revision.
+- `ecosystem_members` — per-ecosystem member rows with a composite key.
+- `invitations` — all invitation states and membership snapshots.
+- `messages` — message rows with indexes on `(ecosystem_id, created_at,
+  message_id)` and `(ecosystem_id, sender_id, seq)`.
+- `sync_cursors` — last sequence seen per ecosystem and sender.
+- `known_devices` — previously seen devices for offline presence hints.
+- `meta` — migration metadata.
+
+Foreign keys are enabled with cascading deletes from ecosystems to members,
+messages and sync cursors. Writes use transactions. Schema version is tracked
+with `PRAGMA user_version`. Opening a database from a newer schema version
+fails with a clear message instead of overwriting data.
+
+On first open, legacy `state.json` and `messages/*.jsonl` files from the
+earlier storage format are imported once into SQLite. Legacy message sequence
+numbers are assigned per sender in file order. The old files are left untouched.
+
+## Security and privacy
+
+- Persistent Ed25519 identity; private seed in platform secure storage.
+- Signed handshake proves the peer owns the advertised public key and device ID.
+- Every post-handshake frame is signed, timestamp-checked and nonce-checked.
+- Invitations require explicit acceptance; prior trust never grants membership
+  in another ecosystem.
+- Membership, invitation and message frames are authorized against local
+  ecosystem membership at the controller/service layer, not only in the UI.
+- Message protocol version and per-sender sequence numbers are validated.
+- Input lengths are bounded by the frame size limit and message trimming.
+- Listeners bind to all IPv4 interfaces on an ephemeral TCP port only while the
+  app runs; discovery stops when the app is backgrounded.
+- No Wi-Fi passwords are requested or stored.
+- No analytics, telemetry, ads or external network calls are made by the core.
+- The app treats "local network available" separately from "internet
+  available"; it never checks for internet access to function.
+- Private keys, chat bodies and identities are never sent to any external
+  service.
+
+## Supported platforms
+
+| Platform | Status |
+| --- | --- |
+| Linux desktop | Target. Code paths exist; native build needs a Linux toolchain (see Limitations). |
+| Windows desktop | Target. Code paths exist; build/run needs a Windows machine with Visual Studio. |
+| Android | Target. Manifest uses only `INTERNET`; build needs Android SDK. |
+| Chrome/web | UI preview only. Socket and SQLite/secure-storage native paths are not usable as a full local-network app in a browser. |
+
+### Platform notes
+
+**Android**
+
+- Runtime permission: none beyond `INTERNET` for the current UDP broadcast +
+  TCP design. The app does not use multicast sockets, so it does not declare
+  `CHANGE_WIFI_MULTICAST_STATE` or acquire a `MulticastLock`.
+- Local network discovery uses broadcast sockets. Android's network security
+  configuration and manufacturer battery savers may restrict background
+  sockets. The app is designed for foreground use and stops discovery when
+  backgrounded.
+- There is no background service, foreground service or wake lock yet. Do not
+  expect incoming messages while Android has suspended the app.
+- Android 13+ notification permission is not requested because notifications
+  are in-app only.
+
+**Linux**
+
+- Secure storage needs a running Secret Service provider (GNOME Keyring,
+  KWallet with secret service bridge, etc.) and `libsecret`.
+- Discovery sends broadcast and directed broadcast. Firewalls that block UDP
+  45231 prevent automatic discovery; use manual connect.
+- NetworkManager/mDNS integration is not implemented.
+
+**Windows**
+
+- Secure storage uses the plugin's Windows credential adapter.
+- Windows Defender Firewall may prompt for the app's TCP listener and UDP
+  broadcast the first time it runs. Allow private networks only.
+- Native build requires Visual Studio with the Desktop C++ workload; it cannot
+  be produced from Linux.
+
+## Architecture overview
+
+Responsibilities stay below the UI:
+
+```
+lib/
+├─ main.dart                    entry point
+├─ app.dart                     MaterialApp, controller, lifecycle
+├─ core/
+│  ├─ constants/app_info.dart   name, tagline, version
+│  ├─ formatting.dart           clock/date/expiry labels
+│  ├─ platform/app_platform.dart platform enum + detection
+│  └─ theme/                    colours and dark ThemeData
+├─ data/
+│  ├─ identity/
+│  │  ├─ local_identity.dart    identity load/create, metadata, rename
+│  │  └─ secret_store.dart      platform secure store + test store
+│  ├─ models/                   ChatMessage, Ecosystem, member, Invitation, device
+│  ├─ net/
+│  │  ├─ protocol.dart          wire format, signing, replay guard
+│  │  ├─ network_info.dart      interface enumeration, endpoint parsing
+│  │  ├─ lan_discovery.dart     UDP beacons
+│  │  ├─ peer_channel.dart      framed TCP channel
+│  │  └─ lan_mesh.dart          handshake, sessions, send/broadcast, relay
+│  └─ store/
+│     ├─ repository_types.dart  AppRepository contract and shared models
+│     ├─ app_repository.dart    conditional native/web selector
+│     ├─ app_repository_io.dart SQLite schema, migrations, legacy import
+│     └─ app_repository_web.dart in-memory browser preview store
+├─ state/
+│  └─ ecosystem_controller.dart single source of truth + EcosystemScope
+├─ features/
+│  ├─ splash/                   splash art and gate
+│  ├─ shell/                    responsive navigation
+│  ├─ ecosystems/               list, create sheet, detail, Amethyst Table
+│  ├─ devices/                  radar, list, filters, invite/manual connect
+│  ├─ invitations/              accept/decline/cancel
+│  └─ settings/                 preferences, identity, rename, network info
+└─ shared/widgets/              glass panel, buttons, shard, chips, layout
+```
+
+Service responsibilities are split as: identity + secure storage; network
+interfaces; discovery; presence/known devices; pairing/trust in the controller
+and protocol; connection manager (`LanMesh`); message transport (`PeerChannel`,
+signed frames); repository/SQLite; synchronization in the controller; chat
+service logic in the controller. No dependency-injection framework is used. The
+controller is injected through `EcosystemScope`; tests construct it with a
+temporary storage directory and a memory secret store.
+
+Widgets never touch sockets, crypto or files directly. They read
+`EcosystemScope.of(context)` and call the controller.
+
+### Design system
+
+The UI takes inspiration from an amethyst crystal: deep purple background,
+lavender accents, translucent glass panels, faceted shard shapes, restrained
+glows and a radar for discovery. It does not use Minecraft assets, logos or
+textures.
+
+| Token | Colour |
+| --- | --- |
+| Void | `#0A0716` |
+| Amethyst deep | `#4A2792` |
+| Amethyst | `#9B6BFF` |
+| Amethyst light | `#D4BDFF` |
+| Bloom | `#E47BFF` |
+| Glint | `#7FE7F5` |
+
+Motion can be turned off in Settings. Keyboard focus, Enter/Space activation
+and semantics are present on custom buttons and navigation items. Desktop uses
+a side rail and visible scrollbars; phones use a bottom bar with a badge.
+
+## Requirements and dependencies
+
+- Flutter 3.50 or newer (Dart 3.14). Material widgets come from `material_ui`.
+- Linux: `clang`, `cmake`, `ninja`, GTK 3 development headers, libsecret
+  development headers for `flutter_secure_storage_linux`.
+- Windows: Visual Studio with Desktop C++ workload.
+- Android: Android SDK 36+, a device or emulator. Min SDK 24.
+
+| Dependency | Purpose | License / status |
+| --- | --- | --- |
+| `material_ui` | Material widgets for Flutter 3.50 | BSD, maintained |
+| `cupertino_icons` | Icon fallback set | MIT |
+| `cryptography` | Ed25519 keys, signing, verification, SHA-256 | Apache-2.0 |
+| `path_provider` | OS application-support directory | BSD |
+| `sqlite3` | SQLite FFI access with native asset build | MIT |
+| `flutter_secure_storage` | OS secure key storage on Android/Windows/Linux/macOS | BSD-3-Clause |
+
+No cloud, auth or analytics packages are present.
+
+## Development setup and commands
 
 ```bash
 flutter pub get
-flutter run -d windows     # or: linux, android
+flutter doctor -v
+flutter devices
+flutter run -d linux
+flutter run -d android
+flutter run -d chrome      # UI preview only
+flutter run -d windows     # on Windows
 ```
 
-Two instances on the same network are enough to try the full flow: create an
-ecosystem on one, invite the other, accept, and open the Amethyst Table.
+Windows commands (PowerShell on a Windows host with Visual Studio):
 
-## Build
+```powershell
+flutter pub get
+flutter run -d windows
+flutter build windows --release
+```
+
+## Build commands
 
 ```bash
-flutter build windows --release        # build/windows/x64/runner/Release/
-flutter build linux --release          # build/linux/x64/release/bundle/
-flutter build apk --release            # build/app/outputs/flutter-apk/
-flutter build appbundle --release      # Play Store bundle
-flutter build web --release            # UI preview in a browser
+flutter build linux --release        # build/linux/x64/release/bundle/
+flutter build apk --release          # build/app/outputs/flutter-apk/
+flutter build appbundle --release    # Play Store bundle
+flutter build windows --release      # on Windows: build/windows/x64/runner/Release/
+flutter build web --release          # build/web
 ```
 
 ### Android release signing
 
-Release builds use the debug keystore when no signing config is present, so
-local builds work out of the box. To sign a store build, create
-`android/key.properties` (already git-ignored):
+Local release builds use the debug keystore when no signing config is present.
+To sign a store build, create `android/key.properties` (git-ignored):
 
 ```properties
 storeFile=/absolute/path/to/upload-keystore.jks
@@ -119,12 +439,7 @@ keyAlias=upload
 keyPassword=***
 ```
 
-The Gradle script picks it up automatically for `flutter build apk` and
-`flutter build appbundle`.
-
 ### Linux packages
-
-The release bundle plus `packaging/linux/` produce both package formats:
 
 ```bash
 flutter build linux --release
@@ -132,139 +447,130 @@ nfpm package -f packaging/linux/nfpm.yaml -p deb
 nfpm package -f packaging/linux/nfpm.yaml -p rpm
 ```
 
-`nfpm` (GoReleaser) writes `amethystecos_0.2.0_amd64.deb` and `.rpm`. The
-desktop entry and the 512 px icon are included.
+`nfpm` writes `amethystecos_0.2.0_amd64.deb` and `.rpm` with the desktop entry
+and icon.
 
-## Architecture
-
-```
-lib/
-├─ main.dart                    # entry point
-├─ app.dart                     # MaterialApp, controller, lifecycle
-├─ core/
-│  ├─ constants/app_info.dart   # name, tagline, version
-│  ├─ formatting.dart           # clock/date/expiry labels
-│  ├─ platform/                 # platform enum + detection
-│  └─ theme/                    # colours and the dark ThemeData
-├─ data/
-│  ├─ identity/                 # Ed25519 identity, seed persistence
-│  ├─ models/                   # Ecosystem, member, invitation, device, message
-│  ├─ net/
-│  │  ├─ protocol.dart          # wire format, signing, replay guard
-│  │  ├─ lan_discovery.dart     # UDP beacons
-│  │  ├─ peer_channel.dart      # framed TCP channel
-│  │  └─ lan_mesh.dart          # handshake, sessions, send/broadcast
-│  └─ store/app_repository.dart # state JSON + append-only message log
-├─ state/
-│  └─ ecosystem_controller.dart # single source of truth + EcosystemScope
-├─ features/
-│  ├─ splash/                   # splash art and gate
-│  ├─ shell/                    # responsive navigation
-│  ├─ ecosystems/               # list, create sheet, detail, Amethyst Table
-│  ├─ devices/                  # radar, list, device actions, invite sheet
-│  ├─ invitations/              # accept/decline/cancel
-│  └─ settings/                 # preferences, identity, about
-└─ shared/widgets/              # glass panel, buttons, shard, chips, layout
-```
-
-Rules of thumb:
-
-- Widgets never touch sockets, crypto or files. They read
-  `EcosystemScope.of(context)` and call the controller.
-- A feature owns its `presentation/` folder and private widgets; shared pieces
-  live in `lib/shared/widgets/`.
-- Colours and text styles come from `core/theme/` — no raw hex values in
-  feature widgets.
-
-### Networking
-
-1. **Discovery** — each device broadcasts a beacon every 4 seconds on UDP port
-   45231 containing its device ID, name, platform, OS and the ephemeral TCP port
-   it listens on. Peers time out after 15 seconds of silence. Discovery is
-   stopped when the app goes to the background and restarted when it resumes.
-2. **Handshake** — the device with the lexicographically smaller ID always
-   dials, so two devices never open duplicate connections. Both sides exchange
-   a `hello` with their public key, then prove the key by signing an `auth`
-   frame. A hello whose device ID is not the SHA-256 fingerprint of its key is
-   refused.
-3. **Frames** — after authentication every frame carries type, sender, a
-   millisecond timestamp, a random nonce, a JSON body and an Ed25519 signature.
-   Frames older than five minutes, with a reused nonce, or with a bad signature
-   are dropped.
-4. **Messages** — `msg` frames are persisted before they are acknowledged.
-   `ack` marks a sent message as delivered. If a peer is disconnected the
-   message stays queued and is retried when that peer reconnects.
-
-The controller handles `invite`, `inviteAccept`, `inviteReject`, `inviteCancel`,
-`membership`, `removed`, `leave`, `ecosystemDeleted`, `msg` and `ack`.
-
-### Identity and trust
-
-The Ed25519 seed is stored in `identity.json` in the app support directory and
-never leaves the device. Only the public key is shared. The 128-bit device ID
-(`DeviceCrypto.fingerprint`) ties every frame to that key, so a spoofed IP
-address or beacon cannot impersonate a device.
-
-Invitations carry a snapshot of the ecosystem (name, revision, members) and are
-valid for 24 hours. Expired invitations are pruned; accepted invitations are
-kept until the inviter confirms membership, which allows a peer to resend them
-after a restart. Membership changes are only accepted from current members.
-
-### Persistence
-
-- `identity.json` — seed, device ID, name, platform, OS.
-- `state.json` — ecosystems, invitations and UI settings. Writes are queued and
-  atomic (temp file + rename).
-- `messages/<ecosystemId>.jsonl` — append-only history, one message per line.
-  Duplicate lines after a crash are ignored on read.
-
-Delivery status is currently kept in memory; history and membership survive a
-restart. There is no database dependency.
-
-## Checks
+## Testing
 
 ```bash
+dart format --output=none --set-exit-if-changed .
 flutter analyze
 flutter test
 ```
 
-The test suite covers identity persistence and reload, frame signing and
-tamper/replay/stale rejection, the app shell on desktop and phone sizes
-(including an ecosystem card on a 360 px phone), and a two-controller loopback
-flow: invite → accept → membership → message → ack → restart persistence.
+The test suite covers:
 
-## Limitations
+- Identity creation, persistence, renaming, secure seed storage and legacy seed
+  migration.
+- Signed frame verification, tamper rejection, wrong-key rejection, replay and
+  stale-frame rejection.
+- SQLite state/message persistence, duplicate suppression, chronological order,
+  pagination, sequence metadata, cascading delete, legacy import and known
+  device persistence.
+- Loopback two-controller integration: authenticated connection, invitation,
+  acceptance, membership, message, ack and restart persistence.
+- Offline message sync after reconnect without duplicates.
+- Widget layout on desktop and 360 px phone sizes, create-ecosystem flow and
+  every destination.
 
-- This repository is developed and verified on Linux with `flutter analyze`,
-  `flutter test` and `flutter build web`. The Linux desktop build needs
-  `clang` and the GTK 3 development headers, the Android build needs the
-  Android SDK/NDK, and the Windows build needs Visual Studio with the Desktop
-  C++ workload; builds for those targets must be produced on a machine with
-  the matching toolchain, and runtime behavior on Android/Windows hardware has
-  not been exercised here.
-- The web build is kept as a UI preview. Browsers cannot bind UDP/TCP sockets
-  or access the application-support directory used by `dart:io`, so discovery,
-  persistence and chat are unavailable on web and the app shows a startup
-  notice there. Use Linux, Windows or Android for the full local-network flow.
-- Discovery is IPv4 broadcast on one LAN. Networks that block broadcast, or
-  devices on different subnets/VLANs, will not see each other; there is no relay
-  or internet fallback.
-- Conversations are text only. There is no attachment, typing indicator or
-  read receipt beyond the delivery ack.
-- Messages are queued only for already-connected retries; very old undelivered
-  messages are retried on the next connection but there is no background
-  delivery service.
-- There is no account system or cloud sync by design.
+There is no physical two-device test in this repository environment; see
+Limitations.
+
+## Permissions
+
+**Android manifest:** only `android.permission.INTERNET`. This covers the UDP
+broadcast discovery socket and TCP listener used today. No location, Wi-Fi
+state, multicast or notification permissions are declared.
+
+**Firewall:** allow private-network inbound TCP for the app's listener and UDP
+45231 if automatic discovery is needed.
+
+## Current implementation status
+
+Fully implemented in code and covered by automated tests:
+
+- Persistent Ed25519 identity with device ID as public-key fingerprint.
+- OS secure storage for the private seed, with legacy file migration.
+- Device rename without identity change.
+- SQLite database with schema versioning, transactions, foreign keys, indexes
+  and one-time legacy import.
+- Known-device persistence and offline presence hints.
+- UDP broadcast discovery with directed broadcast per interface and diagnostics.
+- Manual `host:port` connect fallback.
+- Signed TCP handshake, per-frame signatures, nonce replay guard and freshness
+  checks.
+- Ecosystem create, invite, accept, reject, cancel, rename, member removal,
+  leave, delete and membership revision rules.
+- Multiple simultaneous ecosystems with independent membership and chat history.
+- Amethyst Table send/receive, sender names, timestamps, delivery acks, local
+  persistence, pagination, idempotent deduplication.
+- Per-sender sequence numbers, SQLite sync cursors, `syncState` exchange and
+  missing-message catch-up after reconnect.
+- Message relay to other connected members.
+- Responsive desktop/mobile UI, keyboard focus, motion setting, network
+  diagnostics and device rename UI.
+
+Implemented in code but not fully verified in this environment:
+
+- Native Linux desktop runtime and build.
+- Android build, permissions at runtime, backgrounding, lifecycle and safe-area
+  behavior on a device.
+- Windows build and runtime.
+- Real two-device LAN discovery/invite/chat flow.
+
+Not implemented:
+
+- mDNS/DNS-SD advertising or Android NSD discovery.
+- Native Wi-Fi state, SSID, subnet mask or adapter-type APIs.
+- QR-code connection assistance.
+- Background execution/foreground service on Android.
+- Attachment, image or file messages; typing indicators; read receipts beyond
+  delivery ack.
+- Persisting the last selected ecosystem.
+- Physical-device hardware testing.
+
+## Known limitations and remaining platform checks
+
+- **Environment blocked native builds here:** `flutter build linux --release`
+  fails because `clang++` and GTK 3 development headers are missing;
+  `flutter build apk --release` fails because no Android SDK is installed;
+  `flutter build windows --release` cannot run on Linux. Automated checks were
+  run on the host Dart/Flutter VM and the web build was checked for
+  compatibility only.
+- **Web is a preview:** browsers cannot bind UDP/TCP sockets or open the SQLite
+  native asset used here, so the web build uses an in-memory store and cannot
+  persist, discover or sync. Web is retained only as a UI preview.
+- **Discovery scope:** IPv4 broadcast on one LAN. Routers with client isolation,
+  broadcast filtering or separate subnets/VLANs will not discover each other.
+  There is no mDNS, relay or internet fallback.
+- **Android backgrounding:** discovery pauses when hidden; sockets may be
+  suspended by the OS. Reliable use is foreground only.
+- **Offline delivery:** no always-online relay. A disconnected member gets
+  missed messages after reconnecting to a member that retained them.
+- **Linux secure storage:** requires a running Secret Service keyring. Without
+  one the app shows a secure-storage error and does not create a plaintext key.
+- **Windows firewall:** inbound listener may need a private-network firewall
+  allowance on first run.
+- **SSID/subnet:** not available through `dart:io`; shown diagnostics are
+  limited to interface names and addresses.
+- **Roles:** creator/member only; no transfer of ownership or admin promotion.
+- **Testing gaps:** no emulator/device tests, no OS-level firewall tests, no
+  physical two-device run, no network interruption test outside loopback.
 
 ## Roadmap
 
-- [x] UDP discovery with signed TCP transport
-- [x] Persistent device identity and invite-only ecosystems
-- [x] Per-ecosystem Amethyst Table with acks and local history
-- [ ] Background delivery and reconnect backoff tuning
+- [x] Persistent identity and secure seed storage
+- [x] SQLite persistence with migrations and legacy import
+- [x] UDP discovery, signed framing and authenticated loopback flow
+- [x] Invite-only ecosystems with independent Amethyst Table chat
+- [x] Per-sender sequence sync and offline catch-up
+- [x] Manual connect fallback and network diagnostics
+- [ ] mDNS/DNS-SD and Android NSD discovery adapters
+- [ ] Native Wi-Fi/subnet information on Linux, Windows and Android
+- [ ] Persist last selected ecosystem and local read positions
+- [ ] Foreground/background delivery strategy for Android
 - [ ] File and image sharing inside an ecosystem
-- [ ] Per-device shard themes and localisation
-- [ ] Optional Supabase boundary for cross-network sync (not built)
+- [ ] Physical device verification on Linux, Windows and Android
 
 ## Branding
 
@@ -275,8 +581,8 @@ Launcher icons come from the in-app painter. After changing
 flutter test tool/generate_branding_test.dart
 ```
 
-That rewrites the Android mipmaps, the Windows `.ico`, the Linux/PNG branding
-icon and the web icons.
+That rewrites the Android mipmaps, Windows `.ico`, Linux/PNG branding icon and
+web icons.
 
 ## License
 
