@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 
-import '../../core/platform/app_platform.dart';
 import 'ecosystem.dart';
 
 enum InvitationStatus { pending, accepted, rejected, cancelled, expired }
@@ -121,9 +120,6 @@ class Invitation {
       ),
     );
   }
-
-  static AppPlatform platformFrom(Object? value) =>
-      AppPlatformInfo.fromStorageKey(value as String?);
 }
 
 enum InvitationDirection { incoming, outgoing }

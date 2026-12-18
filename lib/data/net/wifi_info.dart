@@ -93,8 +93,6 @@ class WifiInfo {
   final bool permissionGranted;
   final String? message;
 
-  bool get isWifi => connected || transport == 'wifi';
-
   bool get hasName {
     final String? value = ssid?.trim();
     return value != null && value.isNotEmpty;

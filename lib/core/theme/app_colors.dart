@@ -34,18 +34,6 @@ abstract final class AmethystColors {
   static const Color warning = Color(0xFFFFC978);
   static const Color danger = Color(0xFFFF7B93);
 
-  static const LinearGradient crystal = LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-    colors: [amethystBright, amethystDeep],
-  );
-
-  static const LinearGradient bloomGlow = LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-    colors: [Color(0xFFC9A7FF), Color(0xFF7C4DFF)],
-  );
-
   static const LinearGradient accentLine = LinearGradient(
     colors: [
       Color(0x00E47BFF),

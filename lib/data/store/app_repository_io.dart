@@ -208,7 +208,9 @@ class _SqliteAppRepository implements AppRepository {
       }
     }
 
-    if (ecosystems.isNotEmpty || invitations.isNotEmpty) {
+    if (ecosystems.isNotEmpty ||
+        invitations.isNotEmpty ||
+        settings.isNotEmpty) {
       _writeStateSync(
         ecosystems: ecosystems,
         invitations: invitations,
@@ -596,7 +598,7 @@ class _SqliteAppRepository implements AppRepository {
   Future<List<MessageMeta>> loadMessageIndex(String ecosystemId) async {
     return [
       for (final Row row in _db.select(
-        'SELECT message_id, sender_id, seq, created_at FROM messages '
+        'SELECT message_id, sender_id, seq FROM messages '
         'WHERE ecosystem_id = ? ORDER BY created_at ASC, message_id ASC',
         [ecosystemId],
       ))
@@ -604,7 +606,6 @@ class _SqliteAppRepository implements AppRepository {
           id: row['message_id'] as String,
           senderId: row['sender_id'] as String,
           seq: row['seq'] as int,
-          createdAtMs: row['created_at'] as int,
         ),
     ];
   }

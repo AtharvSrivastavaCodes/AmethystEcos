@@ -21,7 +21,8 @@ AmethystEcos lets devices on the same local network discover each other,
 form independent ecosystems and chat in a private Amethyst Table per
 ecosystem. It needs no account, no cloud service and no internet
 connection. Device identities are Ed25519 keys; the private seed is kept
-in the desktop Secret Service keyring.
+in the desktop Secret Service keyring when available, or in an encrypted
+per-user local store otherwise.
 
 %prep
 # Nothing to prepare: the release bundle is copied from bundle_dir.

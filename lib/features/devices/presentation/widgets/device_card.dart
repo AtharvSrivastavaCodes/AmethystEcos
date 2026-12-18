@@ -32,13 +32,11 @@ class DeviceCard extends StatelessWidget {
     required this.device,
     this.onTap,
     this.onInvite,
-    this.compact = false,
   });
 
   final EcosystemDevice device;
   final VoidCallback? onTap;
   final VoidCallback? onInvite;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -48,10 +46,7 @@ class DeviceCard extends StatelessWidget {
 
     return GlassPanel(
       onTap: onTap,
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 14 : 18,
-        vertical: compact ? 12 : 16,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
       borderRadius: 18,
       glowColor: AmethystColors.amethyst,
       child: LayoutBuilder(
@@ -66,7 +61,7 @@ class DeviceCard extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: text.titleMedium?.copyWith(
-                  fontSize: compact ? 14 : 15,
+                  fontSize: 15,
                   color: device.status == DeviceStatus.offline
                       ? AmethystColors.textSecondary
                       : AmethystColors.textPrimary,

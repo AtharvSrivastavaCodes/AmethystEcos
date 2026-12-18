@@ -15,10 +15,7 @@ class GlassPanel extends StatefulWidget {
     this.blur = 20,
     this.tint,
     this.onTap,
-    this.hoverable = true,
     this.glowColor,
-    this.height,
-    this.width,
   });
 
   final Widget child;
@@ -27,12 +24,9 @@ class GlassPanel extends StatefulWidget {
   final double blur;
   final Color? tint;
   final VoidCallback? onTap;
-  final bool hoverable;
 
   /// Adds a coloured outer shadow. Defaults to amethyst when tappable.
   final Color? glowColor;
-  final double? height;
-  final double? width;
 
   @override
   State<GlassPanel> createState() => _GlassPanelState();
@@ -45,7 +39,7 @@ class _GlassPanelState extends State<GlassPanel> {
   @override
   Widget build(BuildContext context) {
     final BorderRadius radius = BorderRadius.circular(widget.borderRadius);
-    final bool interactive = widget.hoverable && widget.onTap != null;
+    final bool interactive = widget.onTap != null;
     final bool active = interactive && (_hovered || _focused);
     final Color glow =
         widget.glowColor ??
@@ -78,8 +72,6 @@ class _GlassPanelState extends State<GlassPanel> {
               curve: Curves.easeOutCubic,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 220),
-                height: widget.height,
-                width: widget.width,
                 decoration: BoxDecoration(
                   borderRadius: radius,
                   boxShadow: [

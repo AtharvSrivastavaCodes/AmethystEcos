@@ -187,6 +187,13 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    override fun onDestroy() {
+        val pending = pendingPermissionResult
+        pendingPermissionResult = null
+        pending?.success(false)
+        super.onDestroy()
+    }
+
     companion object {
         private const val PERMISSION_REQUEST_CODE = 45231
     }

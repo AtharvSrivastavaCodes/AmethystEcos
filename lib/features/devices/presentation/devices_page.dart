@@ -226,83 +226,94 @@ class _DevicesPageState extends State<DevicesPage> {
 Future<void> _connectManually(
   BuildContext context,
   EcosystemController controller,
-) async {
-  final TextEditingController field = TextEditingController();
-  String? error;
-  await showDialog<void>(
+) {
+  return showDialog<void>(
     context: context,
-    builder: (BuildContext dialogContext) => StatefulBuilder(
-      builder: (BuildContext context, StateSetter setState) => AlertDialog(
-        title: const Text('Connect by address'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Use this when broadcast discovery is blocked by the network. '
-              'Enter the address and listening port shown in Settings on the '
-              'other device, for example 192.168.1.24:45123.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: field,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: 'Host:port',
-                errorText: error,
-              ),
-              onSubmitted: (_) => _submitEndpoint(
-                field.text,
-                controller,
-                dialogContext,
-                (String? value) => setState(() => error = value),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
+    builder: (_) => _ConnectDialog(controller: controller),
+  );
+}
+
+class _ConnectDialog extends StatefulWidget {
+  const _ConnectDialog({required this.controller});
+
+  final EcosystemController controller;
+
+  @override
+  State<_ConnectDialog> createState() => _ConnectDialogState();
+}
+
+class _ConnectDialogState extends State<_ConnectDialog> {
+  final TextEditingController _field = TextEditingController();
+  String? _error;
+  bool _connecting = false;
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_connecting) return;
+    final ({String host, int port})? endpoint =
+        NetworkInfoService.parseEndpoint(_field.text);
+    if (endpoint == null) {
+      setState(() => _error = 'Enter an address like 192.168.1.24:45123');
+      return;
+    }
+    setState(() {
+      _error = null;
+      _connecting = true;
+    });
+    final bool started = await widget.controller.connectToEndpoint(
+      endpoint.host,
+      endpoint.port,
+    );
+    if (!mounted) return;
+    if (!started) {
+      setState(() {
+        _connecting = false;
+        _error = 'Could not start the connection. Check the address.';
+      });
+      return;
+    }
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Connect by address'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Use this when broadcast discovery is blocked by the network. '
+            'Enter the address and listening port shown in Settings on the '
+            'other device, for example 192.168.1.24:45123.',
           ),
-          TextButton(
-            onPressed: () => _submitEndpoint(
-              field.text,
-              controller,
-              dialogContext,
-              (String? value) => setState(() => error = value),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _field,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: 'Host:port',
+              errorText: _error,
             ),
-            child: const Text('Connect'),
+            onSubmitted: (_) => _submit(),
           ),
         ],
       ),
-    ),
-  );
-  field.dispose();
-}
-
-Future<void> _submitEndpoint(
-  String input,
-  EcosystemController controller,
-  BuildContext dialogContext,
-  ValueChanged<String?> setError,
-) async {
-  final ({String host, int port})? endpoint = NetworkInfoService.parseEndpoint(
-    input,
-  );
-  if (endpoint == null) {
-    setError('Enter an address like 192.168.1.24:45123');
-    return;
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(onPressed: _submit, child: const Text('Connect')),
+      ],
+    );
   }
-  final bool started = await controller.connectToEndpoint(
-    endpoint.host,
-    endpoint.port,
-  );
-  if (!started) {
-    setError('Could not start the connection. Check the address.');
-    return;
-  }
-  if (dialogContext.mounted) Navigator.of(dialogContext).pop();
 }
 
 /// Details for one device plus a shortcut into the invite flow.

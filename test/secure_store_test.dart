@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:amethystecos/data/identity/platform_secret_store_io.dart';
+import 'package:amethystecos/data/identity/local_encrypted_store_io.dart';
+import 'package:amethystecos/data/identity/platform_secret_store_io.dart'
+    as native_store;
 import 'package:amethystecos/data/identity/secret_store.dart';
 import 'package:amethystecos/state/ecosystem_controller.dart';
 import 'package:flutter/services.dart';
@@ -67,7 +69,8 @@ void main() {
         return null;
       };
 
-      final LinuxSecretStore store = LinuxSecretStore();
+      final native_store.LinuxSecretStore store =
+          native_store.LinuxSecretStore();
       expect(await store.read('seed'), isNull);
       await store.write('seed', '[1,2,3]');
       expect(await store.read('seed'), '[1,2,3]');
@@ -96,7 +99,8 @@ void main() {
         }
         return null;
       };
-      final LinuxSecretStore store = LinuxSecretStore();
+      final native_store.LinuxSecretStore store =
+          native_store.LinuxSecretStore();
       expect(await store.read('amethystecos.device.seed.v1.abc'), '[9,8,7]');
       expect(await store.read('missing'), isNull);
     });
@@ -105,7 +109,8 @@ void main() {
       handler = (MethodCall call) async {
         throw PlatformException(code: 'KeyringLocked', message: 'locked');
       };
-      final LinuxSecretStore store = LinuxSecretStore();
+      final native_store.LinuxSecretStore store =
+          native_store.LinuxSecretStore();
       await expectLater(
         store.read('seed'),
         throwsA(
@@ -125,7 +130,8 @@ void main() {
           message: 'The Secret Service keyring is not running.',
         );
       };
-      final LinuxSecretStore store = LinuxSecretStore();
+      final native_store.LinuxSecretStore store =
+          native_store.LinuxSecretStore();
       await expectLater(
         store.write('seed', '[1]'),
         throwsA(
@@ -148,12 +154,104 @@ void main() {
           message: 'Secure storage arguments must be a map.',
         );
       };
-      final LinuxSecretStore store = LinuxSecretStore();
+      final native_store.LinuxSecretStore store =
+          native_store.LinuxSecretStore();
       await expectLater(
         store.read('seed'),
         throwsA(isA<SecureStorageUnavailable>()),
       );
     });
+  });
+
+  group('LocalEncryptedSecretStore', () {
+    test('seals values on disk and persists across instances', () async {
+      final Directory dir = await Directory.systemTemp.createTemp(
+        'amethyst_local_encrypted',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      const String secret = 'THIS-IS-THE-PRIVATE-SEED-0123456789';
+      final LocalEncryptedSecretStore first = LocalEncryptedSecretStore(
+        directory: dir,
+      );
+      expect(await first.read('seed'), isNull);
+      await first.write('seed', secret);
+
+      for (final FileSystemEntity entity in dir.listSync()) {
+        if (entity is! File) continue;
+        final String text = utf8.decode(
+          entity.readAsBytesSync(),
+          allowMalformed: true,
+        );
+        expect(text, isNot(contains(secret)));
+      }
+      if (!Platform.isWindows) {
+        for (final FileSystemEntity entity in dir.listSync()) {
+          if (entity is File) {
+            expect(entity.statSync().mode & 0x1FF, 0x180);
+          }
+        }
+      }
+
+      final LocalEncryptedSecretStore second = LocalEncryptedSecretStore(
+        directory: dir,
+      );
+      expect(await second.read('seed'), secret);
+      await second.delete('seed');
+      expect(await second.read('seed'), isNull);
+    });
+  });
+
+  group('PlatformSecretStore Linux fallback', () {
+    test(
+      'uses the encrypted fallback when no provider runs and migrates back',
+      () async {
+        final Directory dir = await Directory.systemTemp.createTemp(
+          'amethyst_platform_fallback',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final Map<String, String> keyring = <String, String>{};
+        bool available = false;
+        handler = (MethodCall call) async {
+          if (!available) {
+            throw PlatformException(
+              code: 'SecureStorageUnavailable',
+              message: 'The Secret Service keyring is not running.',
+            );
+          }
+          if (call.method == 'readLegacy') return null;
+          final Map<Object?, Object?> args =
+              call.arguments as Map<Object?, Object?>;
+          switch (call.method) {
+            case 'read':
+              return keyring[args['key']];
+            case 'write':
+              keyring[args['key'] as String] = args['value'] as String;
+              return null;
+            case 'delete':
+              keyring.remove(args['key']);
+              return null;
+          }
+          return null;
+        };
+        final LocalEncryptedSecretStore fallback = LocalEncryptedSecretStore(
+          directory: dir,
+        );
+        final native_store.PlatformSecretStore store =
+            native_store.PlatformSecretStore(fallback);
+
+        expect(await store.read('seed'), isNull);
+        await store.write('seed', '[1,2,3]');
+        expect(await store.read('seed'), '[1,2,3]');
+        expect(keyring, isEmpty);
+        expect(await fallback.read('seed'), '[1,2,3]');
+
+        available = true;
+        expect(await store.read('seed'), '[1,2,3]');
+        expect(keyring['seed'], '[1,2,3]');
+        expect(await fallback.read('seed'), isNull);
+      },
+      skip: !Platform.isLinux,
+    );
   });
 
   group('guardSecureStorage', () {
@@ -197,12 +295,51 @@ void main() {
       expect(controller.deviceId, isNotEmpty);
       expect(controller.needsOnboarding, isTrue);
     });
+
+    test(
+      'retry keeps the existing identity after a temporary failure',
+      () async {
+        final Directory dir = await Directory.systemTemp.createTemp(
+          'amethyst_store_retry_identity',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final MemorySecretStore base = MemorySecretStore();
+        final EcosystemController first = EcosystemController(
+          storageDirectory: dir,
+          secretStore: base,
+          enableMesh: false,
+        );
+        await first.initialize();
+        final String deviceId = first.deviceId;
+        first.dispose();
+
+        final _FlakySecretStore flaky = _FlakySecretStore(base);
+        final EcosystemController controller = EcosystemController(
+          storageDirectory: dir,
+          secretStore: flaky,
+          enableMesh: false,
+        );
+        addTearDown(controller.dispose);
+        await controller.initialize();
+        expect(controller.error, contains('Secure key storage'));
+        expect(controller.identity, isNull);
+
+        flaky.fail = false;
+        await controller.retryInitialize();
+        expect(controller.error, isNull);
+        expect(controller.identity, isNotNull);
+        expect(controller.deviceId, deviceId);
+      },
+    );
   });
 }
 
 class _FlakySecretStore implements SecretStore {
+  _FlakySecretStore([MemorySecretStore? inner])
+    : _inner = inner ?? MemorySecretStore();
+
   bool fail = true;
-  final MemorySecretStore _inner = MemorySecretStore();
+  final MemorySecretStore _inner;
 
   @override
   Future<String?> read(String key) async {

@@ -11,14 +11,12 @@ class SectionHeader extends StatelessWidget {
     this.eyebrow,
     this.subtitle,
     this.trailing,
-    this.compact = false,
   });
 
   final String title;
   final String? eyebrow;
   final String? subtitle;
   final Widget? trailing;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -45,12 +43,7 @@ class SectionHeader extends StatelessWidget {
           ),
           const SizedBox(height: 10),
         ],
-        Text(
-          title,
-          style: (compact ? text.headlineMedium : text.headlineLarge)?.copyWith(
-            fontSize: compact ? 26 : 34,
-          ),
-        ),
+        Text(title, style: text.headlineLarge?.copyWith(fontSize: 34)),
         if (subtitle != null) ...[
           const SizedBox(height: 6),
           Text(
@@ -80,25 +73,6 @@ class SectionHeader extends StatelessWidget {
           ],
         );
       },
-    );
-  }
-}
-
-/// Small uppercase label used above values inside cards.
-class MicroLabel extends StatelessWidget {
-  const MicroLabel(this.text, {super.key});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text.toUpperCase(),
-      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-        color: AmethystColors.textMuted,
-        fontSize: 10,
-        letterSpacing: 1.6,
-      ),
     );
   }
 }

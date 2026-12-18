@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../../core/constants/app_info.dart';
 import '../../core/platform/app_platform.dart';
@@ -122,10 +123,53 @@ abstract final class IdentityService {
       return identity;
     }
 
+    // Never replace an existing device identity just because secure storage
+    // is temporarily unavailable. Generating a new key pair would change the
+    // device ID and lose access to existing ecosystems.
+    if (_hasStoredIdentity(metadata)) {
+      throw const SecureStorageUnavailable(
+        'The existing device identity could not be read from secure storage. '
+        'Unlock the system keyring or restore its backup, then try again.',
+      );
+    }
+
     crypto = await DeviceCrypto.generate();
     final List<int> seed = await crypto.extractSeed();
     await guardSecureStorage(() => store.write(seedKey, jsonEncode(seed)));
-    final LocalIdentity identity = LocalIdentity(
+    final LocalIdentity identity = _newIdentity(crypto: crypto, now: now);
+    await saveMetadata(file, identity);
+    return identity;
+  }
+
+  /// Creates an identity that lives only in memory for the web preview, where
+  /// browsers have no file system or OS keyring. Nothing persists on reload.
+  static Future<LocalIdentity> loadOrCreateInMemory({
+    SecretStore? secrets,
+  }) async {
+    final SecretStore store = secrets ?? PlatformSecretStore();
+    const String seedKey = 'amethystecos.device.seed.memory';
+    final String? storedSeed = await guardSecureStorage(
+      () => store.read(seedKey),
+    );
+    DeviceCrypto? crypto;
+    if (storedSeed != null && storedSeed.isNotEmpty) {
+      final List<int>? seed = _decodeSeed(storedSeed);
+      if (seed != null) crypto = await DeviceCrypto.fromSeed(seed);
+    }
+    final DateTime now = DateTime.now();
+    if (crypto == null) {
+      crypto = await DeviceCrypto.generate();
+      final List<int> seed = await crypto.extractSeed();
+      await guardSecureStorage(() => store.write(seedKey, jsonEncode(seed)));
+    }
+    return _newIdentity(crypto: crypto, now: now);
+  }
+
+  static LocalIdentity _newIdentity({
+    required DeviceCrypto crypto,
+    required DateTime now,
+  }) {
+    return LocalIdentity(
       crypto: crypto,
       name: defaultDeviceName(),
       platform: currentPlatform(),
@@ -135,8 +179,6 @@ abstract final class IdentityService {
       appVersion: AppInfo.version,
       protocolVersion: Wire.version,
     );
-    await saveMetadata(file, identity);
-    return identity;
   }
 
   /// Writes only public metadata. The seed is never part of this file.
@@ -185,10 +227,18 @@ abstract final class IdentityService {
     return null;
   }
 
+  static bool _hasStoredIdentity(Map<String, Object?> metadata) {
+    final Object? id = metadata['deviceId'];
+    final Object? key = metadata['publicKey'];
+    return (id is String && id.isNotEmpty) || (key is String && key.isNotEmpty);
+  }
+
   static List<int>? _legacySeed(Map<String, Object?> metadata) {
     final Object? seed = metadata['seed'];
     if (seed is List && seed.length == 32) {
-      return [for (final Object? byte in seed) (byte as num).toInt()];
+      if (seed.every((Object? byte) => byte is num)) {
+        return [for (final Object? byte in seed) (byte as num).toInt()];
+      }
     }
     return null;
   }
@@ -205,6 +255,7 @@ abstract final class IdentityService {
   }
 
   static String defaultDeviceName() {
+    if (kIsWeb) return 'My web device';
     try {
       final String host = Platform.localHostname.trim();
       if (host.isNotEmpty && host.toLowerCase() != 'localhost') {
@@ -222,6 +273,7 @@ abstract final class IdentityService {
   }
 
   static String _osVersion() {
+    if (kIsWeb) return currentPlatform().label;
     final String raw = Platform.operatingSystemVersion.trim();
     if (raw.isEmpty) return currentPlatform().label;
     return raw.length > 90 ? raw.substring(0, 90) : raw;

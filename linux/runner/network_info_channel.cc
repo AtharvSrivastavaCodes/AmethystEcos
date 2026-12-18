@@ -194,11 +194,11 @@ WifiReport queryNetworkManager(GDBusConnection* bus) {
       nullptr, G_VARIANT_TYPE("(ao)"));
   if (devices_reply == nullptr) return report;
 
-  g_autofree const gchar** devices = nullptr;
+  g_auto(GStrv) devices = nullptr;
   g_variant_get(devices_reply, "(^ao)", &devices);
   if (devices == nullptr) return report;
 
-  for (const gchar** item = devices; *item != nullptr; ++item) {
+  for (gchar** item = devices; *item != nullptr; ++item) {
     const gchar* path = *item;
     guint32 device_type = 0;
     if (!getUint32Property(bus, path, kDeviceInterface, "DeviceType",

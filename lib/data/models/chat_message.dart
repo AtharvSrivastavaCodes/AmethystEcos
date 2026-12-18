@@ -45,7 +45,7 @@ class ChatMessage {
   /// Protocol version the message was written with.
   final int protocolVersion;
 
-  ChatMessage copyWith({MessageStatus? status}) {
+  ChatMessage copyWith({MessageStatus? status, bool? mine}) {
     return ChatMessage(
       id: id,
       ecosystemId: ecosystemId,
@@ -55,7 +55,7 @@ class ChatMessage {
       body: body,
       kind: kind,
       status: status ?? this.status,
-      mine: mine,
+      mine: mine ?? this.mine,
       seq: seq,
       protocolVersion: protocolVersion,
     );

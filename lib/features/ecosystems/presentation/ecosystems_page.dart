@@ -155,13 +155,8 @@ class _EcosystemCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
-    final int online = ecosystem.members
-        .where(
-          (EcosystemMember member) =>
-              member.deviceId == controller.deviceId ||
-              controller.deviceFor(member.deviceId)?.isOnline == true,
-        )
-        .length;
+    final Set<String> onlineIds = controller.onlineMemberIds(ecosystem);
+    final int online = onlineIds.length;
     final int unread = controller.unreadFor(ecosystem.id);
 
     return GlassPanel(
@@ -242,12 +237,7 @@ class _EcosystemCard extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: _MemberStack(
               members: ecosystem.members,
-              onlineIds: {
-                for (final EcosystemMember member in ecosystem.members)
-                  if (member.deviceId == controller.deviceId ||
-                      controller.deviceFor(member.deviceId)?.isOnline == true)
-                    member.deviceId,
-              },
+              onlineIds: onlineIds,
             ),
           ),
           const SizedBox(height: 16),

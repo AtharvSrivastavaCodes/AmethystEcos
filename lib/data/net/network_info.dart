@@ -47,8 +47,6 @@ class NetworkSnapshot {
   final WifiInfo wifi;
   final String? error;
 
-  bool get hasNetwork => interfaces.isNotEmpty;
-
   String get summary {
     if (error != null) return 'Network unavailable';
     final String base;
@@ -81,43 +79,16 @@ abstract final class NetworkInfoService {
 
   static Future<NetworkSnapshot> snapshot() async {
     final WifiInfo wifi = await wifiInfo();
-    try {
-      final List<NetworkInterface> interfaces = await NetworkInterface.list(
-        includeLoopback: false,
-        includeLinkLocal: true,
-      );
-      final List<NetworkInterfaceInfo> result = [];
-      for (final NetworkInterface interface in interfaces) {
-        final List<String> ipv4 = [];
-        final List<String> ipv6 = [];
-        final List<String> broadcasts = [];
-        for (final InternetAddress address in interface.addresses) {
-          if (address.type == InternetAddressType.IPv4) {
-            ipv4.add(address.address);
-            final List<String> parts = address.address.split('.');
-            if (parts.length == 4 && !address.isLoopback) {
-              parts[3] = '255';
-              broadcasts.add(parts.join('.'));
-            }
-          } else if (address.type == InternetAddressType.IPv6) {
-            ipv6.add(address.address);
-          }
-        }
-        result.add(
-          NetworkInterfaceInfo(
-            name: interface.name,
-            ipv4: List<String>.unmodifiable(ipv4),
-            ipv6: List<String>.unmodifiable(ipv6),
-            broadcastHints: List<String>.unmodifiable(broadcasts),
-          ),
-        );
-      }
-      result.sort((NetworkInterfaceInfo a, NetworkInterfaceInfo b) {
-        final int byV4 = b.ipv4.length.compareTo(a.ipv4.length);
-        return byV4 != 0 ? byV4 : a.name.compareTo(b.name);
-      });
+    if (kIsWeb) {
       return NetworkSnapshot(
-        interfaces: List<NetworkInterfaceInfo>.unmodifiable(result),
+        interfaces: const [],
+        checkedAt: DateTime.now(),
+        wifi: wifi,
+      );
+    }
+    try {
+      return NetworkSnapshot(
+        interfaces: await _localInterfaces(),
         checkedAt: DateTime.now(),
         wifi: wifi,
       );
@@ -131,19 +102,59 @@ abstract final class NetworkInfoService {
     }
   }
 
+  static Future<List<NetworkInterfaceInfo>> _localInterfaces() async {
+    final List<NetworkInterface> interfaces = await NetworkInterface.list(
+      includeLoopback: false,
+      includeLinkLocal: true,
+    );
+    final List<NetworkInterfaceInfo> result = [];
+    for (final NetworkInterface interface in interfaces) {
+      final List<String> ipv4 = [];
+      final List<String> ipv6 = [];
+      final List<String> broadcasts = [];
+      for (final InternetAddress address in interface.addresses) {
+        if (address.type == InternetAddressType.IPv4) {
+          ipv4.add(address.address);
+          final List<String> parts = address.address.split('.');
+          if (parts.length == 4 && !address.isLoopback) {
+            parts[3] = '255';
+            broadcasts.add(parts.join('.'));
+          }
+        } else if (address.type == InternetAddressType.IPv6) {
+          ipv6.add(address.address);
+        }
+      }
+      result.add(
+        NetworkInterfaceInfo(
+          name: interface.name,
+          ipv4: List<String>.unmodifiable(ipv4),
+          ipv6: List<String>.unmodifiable(ipv6),
+          broadcastHints: List<String>.unmodifiable(broadcasts),
+        ),
+      );
+    }
+    result.sort((NetworkInterfaceInfo a, NetworkInterfaceInfo b) {
+      final int byV4 = b.ipv4.length.compareTo(a.ipv4.length);
+      return byV4 != 0 ? byV4 : a.name.compareTo(b.name);
+    });
+    return List<NetworkInterfaceInfo>.unmodifiable(result);
+  }
+
+  static WifiInfo _unavailableWifi(String message) => WifiInfo(
+    available: false,
+    connected: false,
+    transport: 'none',
+    state: WifiState.unavailable,
+    permissionGranted: false,
+    message: message,
+  );
+
   /// Reads Wi-Fi details from the platform channel. Never throws: when the
   /// native channel is absent (for example in unit tests or web preview) it
   /// falls back to interface-only detection and reports that clearly.
   static Future<WifiInfo> wifiInfo() async {
     if (kIsWeb) {
-      return const WifiInfo(
-        available: false,
-        connected: false,
-        transport: 'none',
-        state: WifiState.unavailable,
-        permissionGranted: false,
-        message: 'Browsers cannot read Wi-Fi details.',
-      );
+      return _unavailableWifi('Browsers cannot read Wi-Fi details.');
     }
     try {
       final Map<Object?, Object?>? raw = await channel.invokeMethod('wifiInfo');
@@ -152,23 +163,11 @@ abstract final class NetworkInfoService {
     } on MissingPluginException {
       return _fallbackWifiInfo();
     } on PlatformException catch (error) {
-      return WifiInfo(
-        available: false,
-        connected: false,
-        transport: 'none',
-        state: WifiState.unavailable,
-        permissionGranted: false,
-        message: error.message ?? 'The platform Wi-Fi service failed.',
+      return _unavailableWifi(
+        error.message ?? 'The platform Wi-Fi service failed.',
       );
     } on Object catch (error) {
-      return WifiInfo(
-        available: false,
-        connected: false,
-        transport: 'none',
-        state: WifiState.unavailable,
-        permissionGranted: false,
-        message: '$error',
-      );
+      return _unavailableWifi('$error');
     }
   }
 
@@ -224,22 +223,22 @@ abstract final class NetworkInfoService {
         // Fall through to the generic unavailable result.
       }
     }
-    return const WifiInfo(
-      available: false,
-      connected: false,
-      transport: 'none',
-      state: WifiState.unavailable,
-      permissionGranted: false,
-      message: 'Wi-Fi status is not available on this platform.',
-    );
+    return _unavailableWifi('Wi-Fi status is not available on this platform.');
   }
 
+  /// Broadcast hints only need local interface addresses, so discovery does
+  /// not call the native Wi-Fi channel every few seconds.
   static Future<List<String>> broadcastTargets() async {
-    final NetworkSnapshot current = await snapshot();
-    return [
-      for (final NetworkInterfaceInfo interface in current.interfaces)
-        ...interface.broadcastHints,
-    ];
+    if (kIsWeb) return const [];
+    try {
+      final List<NetworkInterfaceInfo> interfaces = await _localInterfaces();
+      return [
+        for (final NetworkInterfaceInfo interface in interfaces)
+          ...interface.broadcastHints,
+      ];
+    } on Object {
+      return const [];
+    }
   }
 
   /// Parses `host:port`, `[ipv6]:port` or a bare host when [defaultPort] is

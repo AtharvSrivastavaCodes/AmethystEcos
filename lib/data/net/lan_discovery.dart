@@ -60,7 +60,13 @@ class LanDiscovery {
       _sendBeacon();
       _timer = Timer.periodic(interval, (_) => _sendBeacon());
     } on Object catch (error) {
-      _errors.add('Discovery could not start: $error');
+      _socket?.close();
+      _socket = null;
+      _boundPort = null;
+      _running = false;
+      if (!_errors.isClosed) {
+        _errors.add('Discovery could not start: $error');
+      }
     }
   }
 

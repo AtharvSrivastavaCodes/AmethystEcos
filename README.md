@@ -51,22 +51,28 @@ On first launch the app:
      `flutter_secure_storage_windows`.
    - Linux: Secret Service (libsecret) through the app's own native channel
      `io.amethystecos/secure_store` (see `linux/runner/secure_store_channel.cc`).
-     Items are cached per key in the default keyring collection. A running
-     Secret Service provider such as `oo7-daemon` or `gnome-keyring` is
-     required. If it is unavailable or locked, the app shows a clear error
-     screen with a **Try again** button; it never stores the seed in plain
-     text and never aborts. Data written by older releases in the previous
-     single-item format is read once and migrated.
+     Items are cached per key in the default keyring collection. The app uses
+     any running Secret Service provider, tries D-Bus activation, and starts an
+     installed provider through its standard systemd user unit. If no provider
+     is usable, it keeps the seed in an encrypted local store (AES-256-GCM with
+     a random per-installation key, files mode 0600) so the app still starts.
+     The seed is never stored in plain text. When a keyring becomes available,
+     the seed is moved into it and the fallback is removed. If an existing
+     keyring-backed identity cannot be read, the app shows the reason and a
+     **Try again** button instead of creating a replacement identity. Data from
+     older releases in the previous single-item format is read once and migrated.
    - macOS: Keychain (project files are present, not a target in this pass).
 4. Writes public metadata to `identity.json`: device ID, display name, platform,
    OS string, app version, protocol version, creation time, last-seen time and
    public key. The seed is never written to this file.
 5. Persists app state in SQLite and starts the network listener.
 
-If secure storage is unavailable, the app reports an error instead of writing
-the private key to a plain file. Older installations that still have a `seed`
-in `identity.json` are migrated once: the seed is moved into secure storage and
-removed from the JSON file.
+The private seed is never written to a plain file. On Linux, if no desktop
+keyring is available, it is sealed in `device_secrets.dat` next to
+`identity.json`, protected by `device_secrets.key` (both mode 0600). A
+temporary keyring failure never creates a new identity. Older installations
+that still have a `seed` in `identity.json` are migrated once: the seed is
+moved into secure storage and removed from the JSON file.
 
 The device can be renamed in **Settings → This device → Rename**. Renaming does
 not change the device ID, keys or ecosystems. The new name is saved and sent in
@@ -315,7 +321,7 @@ numbers are assigned per sender in file order. The old files are left untouched.
 
 | Platform | Status (Version 1.0.0) |
 | --- | --- |
-| Linux desktop (Fedora 45 XFCE) | Built, packaged as RPM and DEB, and launched as an ordinary user. Identity creation, keyring storage, restart persistence and the no-keyring error path were verified on Fedora. |
+| Linux desktop (Fedora 45 XFCE) | Built, packaged as RPM and DEB, and launched as an ordinary user. Identity creation, keyring storage, encrypted fallback with no keyring, restart persistence and existing-identity protection were verified on Fedora. Other distributions use the same standard interfaces but were not run here. |
 | Windows desktop | Source and runner are present. `flutter build windows --release` needs a Windows host with Visual Studio; the GitHub Actions workflow builds the ZIP there. Not built or run on this Fedora host. |
 | Android | Release APK built with Android SDK 36, build-tools 36.0.0 and Flutter 3.50.3 (locally debug-signed when no release key is configured). Not installed on a physical phone in this environment. |
 | Chrome/web | UI preview only. Socket and SQLite/secure-storage native paths are not usable as a full local-network app in a browser. |
@@ -341,12 +347,18 @@ numbers are assigned per sender in file order. The old files are left untouched.
 **Linux**
 
 - Secure storage uses the libsecret C API through the app's native channel.
-  It needs a running Secret Service provider (`org.freedesktop.secrets`) such
-  as `oo7-daemon` (installed on Fedora 45; enable with
-  `systemctl --user enable --now oo7-daemon`) or GNOME Keyring. If no provider
-  is running or the keyring is locked, the app stays open, shows the reason
-  and offers **Try again**; it does not crash and does not write the private
-  key to a file.
+  It works with any Freedesktop Secret Service provider (`org.freedesktop.secrets`),
+  for example GNOME Keyring, `oo7-daemon`, or KWallet/KSecretService on KDE.
+  The app tries D-Bus activation and then starts an installed provider through
+  its standard systemd user unit, so it does not depend on one distribution or
+  desktop.
+- If no provider is usable, or the keyring is locked and cannot be read, the
+  app uses an encrypted local fallback next to `identity.json`
+  (`device_secrets.dat` and `device_secrets.key`, mode 0600). The seed is
+  encrypted with AES-256-GCM and never stored in plain text. The app opens
+  normally and moves the seed into the keyring when one becomes available.
+- An existing keyring-backed identity is never replaced when the keyring is
+  temporarily unavailable; the app shows the reason and **Try again**.
 - The XDG desktop portal (`org.freedesktop.portal.Desktop`) warnings printed
   by GTK on minimal XFCE sessions are optional desktop-integration messages.
   They do not affect AmethystEcos and are unrelated to secure storage.
@@ -520,10 +532,13 @@ Both install the Flutter bundle under `/opt/amethystecos/`, add the launcher
 `/usr/bin/amethystecos` (symlink), the desktop entry
 `/usr/share/applications/amethystecos.desktop` and the icon under
 `/usr/share/icons/hicolor/512x512/apps/`. The RPM declares `gtk3`, `libsecret`,
-`glib2` and recommends `oo7-daemon` or `gnome-keyring`. The DEB declares
-`libgtk-3-0`, `libsecret-1-0`, `libglib2.0-0`, `libc6` and `libstdc++6`.
-Removing a package never removes user databases or keyring items in
-`~/.local/share/` and `~/.local/share/keyrings/`.
+`glib2` and recommends `NetworkManager`, `oo7-daemon` and `gnome-keyring`.
+The DEB declares `libgtk-3-0`, `libsecret-1-0`, `libglib2.0-0`, `libc6` and
+`libstdc++6`, and recommends `network-manager` and `gnome-keyring`.
+A keyring package is optional: the app works with the encrypted local fallback
+when no Secret Service provider is installed.
+Removing a package never removes user databases, fallback key files or keyring
+items in `~/.local/share/` and `~/.local/share/keyrings/`.
 
 `packaging/linux/nfpm.yaml` is kept as an alternative for hosts with `nfpm`:
 
@@ -622,14 +637,18 @@ notification permission is declared.
 
 Verified in this environment (Fedora 45 XFCE, Flutter 3.50.3):
 
-- `flutter analyze` reports no issues. `flutter test` passes 40 tests
-  (31 existing plus 9 secure-storage tests).
+- `flutter analyze` reports no issues. `flutter test` passes all 57 tests,
+  including secure-storage, encrypted fallback, identity-preservation and
+  retry tests.
 - Linux release bundle builds with `flutter build linux --release` and launches
   as an ordinary user.
 - Linux identity is created once, the seed is stored in the Secret Service
-  keyring, and the same device ID is restored after restart.
-- With `oo7-daemon` stopped, the app stays open and shows a clear secure-storage
-  error screen instead of aborting; no key is written in plain text.
+  keyring when available, and the same device ID is restored after restart.
+- On an isolated bus with no Secret Service provider, the app starts normally
+  and creates an encrypted fallback seed with mode 0600; no plaintext seed is
+  present. Restart restores the same device ID.
+- When an existing identity cannot be read because storage is temporarily
+  unavailable, no replacement identity is generated.
 - RPM and DEB packages build, contain the bundle, launcher, desktop entry and
   icon, and declare runtime dependencies. The RPM was extracted and its
   executable was launched as a user; a system-wide `dnf install` was not run
@@ -706,13 +725,15 @@ Not implemented:
   missed messages after reconnecting to a member that retained them.
 - **Wi-Fi name is diagnostic only:** the SSID is read from the OS, shown
   locally, never stored and never sent to peers or used as identity.
-- **Linux secure storage:** requires a running Secret Service keyring
-  (`oo7-daemon` on Fedora XFCE, or `gnome-keyring`). Without one the app shows
-  a clear error screen with **Try again** and does not create a plaintext key.
-  On Fedora XFCE run `systemctl --user enable --now oo7-daemon` once so the
-  keyring starts with the session. The plugin is not used on Linux because its
-  native error path could terminate the process; the app uses its own
-  libsecret channel instead.
+- **Linux secure storage:** the app prefers the desktop Secret Service keyring
+  and automatically tries D-Bus activation and standard systemd user units.
+  Without a keyring it uses an encrypted local fallback (AES-256-GCM, mode
+  0600 files) and still starts. The fallback key file is readable by the same
+  user account, so a desktop keyring gives stronger at-rest protection. Other
+  Linux distributions use the same standard interfaces but were not physically
+  tested in this pass; only Fedora 45 XFCE was run here. The plugin is not used
+  on Linux because its native error path could terminate the process; the app
+  uses its own libsecret channel instead.
 - **Windows firewall:** inbound listener may need a private-network firewall
   allowance on first run.
 - **Wi-Fi name permissions:** Android requires location/nearby-Wi-Fi
@@ -764,11 +785,15 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
 
 ## Troubleshooting
 
-- **"The Secret Service keyring is not running" on Linux:** start a keyring
-  provider and click **Try again**. On Fedora XFCE:
-  `systemctl --user enable --now oo7-daemon`. On GNOME, install and start
-  `gnome-keyring` and unlock the login keyring. Verify with
-  `secret-tool lookup account test`.
+- **A new Linux install shows no keyring error:** the app uses the encrypted
+  local fallback when no Secret Service provider is running. It moves the seed
+  into the keyring automatically when a provider becomes available.
+- **"Existing device identity could not be read" on Linux:** an older identity
+  is stored in a keyring that is locked or not running. Unlock the login
+  keyring or start a provider, then click **Try again**. Common providers are
+  `gnome-keyring` (GNOME, Cinnamon, MATE) and `oo7-daemon` (Fedora/RHEL). On
+  KDE, unlock KWallet. The app never creates a replacement identity in this
+  case.
 - **"Keyring is locked":** unlock the login keyring in your desktop session
   and retry.
 - **Devices do not discover each other:** check that both are on the same

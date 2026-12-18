@@ -6,6 +6,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../shared/widgets/page_layout.dart';
+import '../../../shared/widgets/prompt_dialog.dart';
 import '../../../shared/widgets/section_header.dart';
 import '../../../shared/widgets/status_chip.dart';
 import '../../../state/ecosystem_controller.dart';
@@ -360,44 +361,15 @@ Future<void> _renameDevice(
   BuildContext context,
   EcosystemController controller,
 ) async {
-  final TextEditingController field = TextEditingController(
-    text: controller.deviceName,
+  final String? name = await showPromptDialog(
+    context,
+    title: 'Rename this device',
+    initialValue: controller.deviceName,
+    labelText: 'Device name',
+    helperText: 'The device ID and keys do not change.',
+    maxLength: 40,
   );
-  await showDialog<void>(
-    context: context,
-    builder: (BuildContext dialogContext) => AlertDialog(
-      title: const Text('Rename this device'),
-      content: TextField(
-        controller: field,
-        autofocus: true,
-        maxLength: 40,
-        decoration: const InputDecoration(
-          labelText: 'Device name',
-          helperText: 'The device ID and keys do not change.',
-        ),
-        onSubmitted: (String value) async {
-          if (value.trim().isEmpty) return;
-          await controller.renameDevice(value);
-          if (dialogContext.mounted) Navigator.of(dialogContext).pop();
-        },
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dialogContext).pop(),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          onPressed: () async {
-            if (field.text.trim().isEmpty) return;
-            await controller.renameDevice(field.text);
-            if (dialogContext.mounted) Navigator.of(dialogContext).pop();
-          },
-          child: const Text('Save'),
-        ),
-      ],
-    ),
-  );
-  field.dispose();
+  if (name != null) await controller.renameDevice(name);
 }
 
 class _InfoRow extends StatelessWidget {

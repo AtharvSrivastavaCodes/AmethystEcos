@@ -91,19 +91,7 @@ class _MemoryAppRepository implements AppRepository {
   }
 
   ChatMessage _withMine(ChatMessage message, String mineDeviceId) {
-    if (message.senderId == mineDeviceId) return message;
-    return ChatMessage(
-      id: message.id,
-      ecosystemId: message.ecosystemId,
-      senderId: message.senderId,
-      senderName: message.senderName,
-      createdAt: message.createdAt,
-      body: message.body,
-      kind: message.kind,
-      status: message.status,
-      seq: message.seq,
-      protocolVersion: message.protocolVersion,
-    );
+    return message.copyWith(mine: message.senderId == mineDeviceId);
   }
 
   @override
@@ -146,7 +134,6 @@ class _MemoryAppRepository implements AppRepository {
           id: message.id,
           senderId: message.senderId,
           seq: message.seq,
-          createdAtMs: message.createdAt.millisecondsSinceEpoch,
         ),
     ];
   }

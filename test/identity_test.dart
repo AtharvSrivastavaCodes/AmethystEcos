@@ -167,4 +167,64 @@ void main() {
     );
     expect(reloaded.deviceId, identity.deviceId);
   });
+
+  test(
+    'a temporary secure-storage failure keeps the existing identity',
+    () async {
+      final LocalIdentity first = await IdentityService.loadOrCreate(
+        file,
+        secrets: secrets,
+      );
+      final String before = await file.readAsString();
+
+      await expectLater(
+        IdentityService.loadOrCreate(file, secrets: _FailingSecretStore()),
+        throwsA(isA<SecureStorageUnavailable>()),
+      );
+
+      expect(await file.readAsString(), before);
+      final LocalIdentity reloaded = await IdentityService.loadOrCreate(
+        file,
+        secrets: secrets,
+      );
+      expect(reloaded.deviceId, first.deviceId);
+      expect(reloaded.publicKeyBase64, first.publicKeyBase64);
+    },
+  );
+
+  test('missing seed does not silently replace an existing identity', () async {
+    final LocalIdentity first = await IdentityService.loadOrCreate(
+      file,
+      secrets: secrets,
+    );
+    final String seedKey = await IdentityService.seedKeyFor(file);
+    await secrets.delete(seedKey);
+
+    await expectLater(
+      IdentityService.loadOrCreate(file, secrets: secrets),
+      throwsA(isA<SecureStorageUnavailable>()),
+    );
+
+    final Map<String, Object?> metadata =
+        jsonDecode(await file.readAsString()) as Map<String, Object?>;
+    expect(metadata['deviceId'], first.deviceId);
+    expect(metadata['publicKey'], first.publicKeyBase64);
+  });
+}
+
+class _FailingSecretStore implements SecretStore {
+  @override
+  Future<String?> read(String key) async {
+    throw const SecureStorageUnavailable('The keyring is locked.');
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    throw const SecureStorageUnavailable('The keyring is locked.');
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    throw const SecureStorageUnavailable('The keyring is locked.');
+  }
 }

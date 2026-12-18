@@ -10,6 +10,7 @@ import '../../../shared/widgets/amethyst_backdrop.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../shared/widgets/glow_button.dart';
+import '../../../shared/widgets/prompt_dialog.dart';
 import '../../../shared/widgets/status_chip.dart';
 import '../../../state/ecosystem_controller.dart';
 import '../../devices/presentation/widgets/device_card.dart';
@@ -195,9 +196,11 @@ class _TopBar extends StatelessWidget {
 
   static Future<void> _rename(BuildContext context, Ecosystem ecosystem) async {
     final EcosystemController controller = EcosystemScope.read(context);
-    final String? name = await showDialog<String>(
-      context: context,
-      builder: (_) => _RenameDialog(initialName: ecosystem.name),
+    final String? name = await showPromptDialog(
+      context,
+      title: 'Rename ecosystem',
+      initialValue: ecosystem.name,
+      hintText: 'Ecosystem name',
     );
     if (name != null) await controller.renameEcosystem(ecosystem.id, name);
   }
@@ -232,52 +235,6 @@ class _TopBar extends StatelessWidget {
     if (!confirmed) return;
     await controller.deleteEcosystem(ecosystem.id);
     if (context.mounted) Navigator.of(context).maybePop();
-  }
-}
-
-/// Owns its text controller so it is disposed with the dialog route, not while
-/// the closing animation is still using it.
-class _RenameDialog extends StatefulWidget {
-  const _RenameDialog({required this.initialName});
-
-  final String initialName;
-
-  @override
-  State<_RenameDialog> createState() => _RenameDialogState();
-}
-
-class _RenameDialogState extends State<_RenameDialog> {
-  late final TextEditingController _field = TextEditingController(
-    text: widget.initialName,
-  );
-
-  @override
-  void dispose() {
-    _field.dispose();
-    super.dispose();
-  }
-
-  void _submit() => Navigator.of(context).pop(_field.text);
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: AmethystColors.surfaceHigh,
-      title: const Text('Rename ecosystem'),
-      content: TextField(
-        controller: _field,
-        autofocus: true,
-        decoration: const InputDecoration(hintText: 'Ecosystem name'),
-        onSubmitted: (_) => _submit(),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        TextButton(onPressed: _submit, child: const Text('Save')),
-      ],
-    );
   }
 }
 
@@ -325,13 +282,7 @@ class _Hero extends StatelessWidget {
   Widget build(BuildContext context) {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
-    final int online = ecosystem.members
-        .where(
-          (EcosystemMember member) =>
-              member.deviceId == controller.deviceId ||
-              controller.deviceFor(member.deviceId)?.isOnline == true,
-        )
-        .length;
+    final int online = controller.onlineMembers(ecosystem);
 
     return GlassPanel(
       padding: const EdgeInsets.all(22),
@@ -390,6 +341,7 @@ class _MembersCard extends StatelessWidget {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
     final bool isCreator = ecosystem.createdBy == controller.deviceId;
+    final Set<String> onlineIds = controller.onlineMemberIds(ecosystem);
 
     return GlassPanel(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
@@ -419,9 +371,7 @@ class _MembersCard extends StatelessWidget {
               member: member,
               isSelf: member.deviceId == controller.deviceId,
               isCreator: member.deviceId == ecosystem.createdBy,
-              online:
-                  member.deviceId == controller.deviceId ||
-                  controller.deviceFor(member.deviceId)?.isOnline == true,
+              online: onlineIds.contains(member.deviceId),
               connected: controller.isConnected(member.deviceId),
               onRemove: isCreator && member.deviceId != controller.deviceId
                   ? () async {

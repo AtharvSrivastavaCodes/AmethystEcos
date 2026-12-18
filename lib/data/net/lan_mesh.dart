@@ -106,8 +106,6 @@ class LanMesh {
   Stream<MeshEvent> get events => _events.stream;
   int? get port => _server?.port;
   bool get isRunning => _running;
-  bool get isScanning => _scanning;
-  Iterable<String> get connectedDeviceIds => _sessions.keys;
   bool isConnected(String deviceId) => _sessions.containsKey(deviceId);
 
   List<EcosystemDevice> get discoveredDevices {
@@ -282,6 +280,11 @@ class LanMesh {
       if (cipher == null) unawaited(channel.close());
     });
 
+    Future<void> reject() async {
+      handshakeTimer.cancel();
+      await channel.close();
+    }
+
     void sendHello() {
       channel.sendRaw(
         jsonEncode({
@@ -309,7 +312,7 @@ class LanMesh {
         frame = null;
       }
       if (frame == null) {
-        await channel.close();
+        await reject();
         return;
       }
 
@@ -323,8 +326,7 @@ class LanMesh {
           allowAnyDialer: manual,
         );
         if (key == null) {
-          handshakeTimer.cancel();
-          await channel.close();
+          await reject();
           return;
         }
         peerId = frame['id']! as String;
@@ -365,7 +367,7 @@ class LanMesh {
         final SessionCipher active = cipher!;
         final Map<String, Object?>? clear = await active.decrypt(line);
         if (clear == null) {
-          await channel.close();
+          await reject();
           return;
         }
         verified = await verifyIncomingFrame(
@@ -374,31 +376,31 @@ class LanMesh {
           guard: _guard,
         );
       }
-      if (verified == null) {
-        await channel.close();
+      if (verified == null || verified.from != peerId) {
+        await reject();
         return;
       }
 
       if (cipher == null) {
         if (verified.type != 'auth' ||
             (verified.integer('v') ?? 0) != Wire.version) {
-          await channel.close();
+          await reject();
           return;
         }
         final String? epkText = verified.string('epk');
         if (epkText == null) {
-          await channel.close();
+          await reject();
           return;
         }
         List<int> peerEphemeral;
         try {
           peerEphemeral = base64Decode(epkText);
         } on Object {
-          await channel.close();
+          await reject();
           return;
         }
         if (peerEphemeral.length != 32) {
-          await channel.close();
+          await reject();
           return;
         }
         final SessionCipher derived = await SessionCipher.derive(
@@ -413,7 +415,7 @@ class LanMesh {
 
         final String id = peerId!;
         if (_sessions.containsKey(id)) {
-          await channel.close();
+          await reject();
           return;
         }
         final EcosystemDevice device = EcosystemDevice(
@@ -448,10 +450,14 @@ class LanMesh {
               await onLine(line);
             })
             .catchError((Object _) async {
+              handshakeTimer.cancel();
               await channel.close();
             });
       },
-      onError: (Object _) => channel.close(),
+      onError: (Object _) {
+        handshakeTimer.cancel();
+        channel.close();
+      },
       onDone: () {
         handshakeTimer.cancel();
         final String? id = peerId;
@@ -529,6 +535,7 @@ class LanMesh {
     }
     for (final String id in lost) {
       _peers.remove(id);
+      _dialAttempts.remove(id);
       _events.add(MeshPeerLost(id));
       _dropSession(id);
     }
@@ -586,6 +593,7 @@ class LanMesh {
     await _server?.close();
     _server = null;
     _peers.clear();
+    _dialAttempts.clear();
   }
 
   Future<void> dispose() async {

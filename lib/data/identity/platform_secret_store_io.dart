@@ -3,45 +3,104 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path_provider/path_provider.dart';
 
+import 'local_encrypted_store_io.dart';
 import 'secret_store.dart';
 
 /// Production secure store for native targets.
 ///
 /// Linux talks to the native `io.amethystecos/secure_store` channel, which
-/// uses the libsecret C API and returns errors as method-channel errors. The
-/// flutter_secure_storage plugin is not used on Linux because its native
-/// implementation can abort the process when no Secret Service is running.
+/// uses the libsecret C API, activates an available Secret Service provider
+/// and returns errors as method-channel errors. The flutter_secure_storage
+/// plugin is not used on Linux because its native implementation can abort
+/// the process when no Secret Service is running.
+///
+/// If Linux has no usable Secret Service provider, a local AES-256-GCM sealed
+/// store with 0600 permissions is used so the app can still start. The seed
+/// is not written in clear text, and it is moved into the desktop keyring
+/// automatically when a provider becomes available.
 ///
 /// Android, Windows and macOS keep using flutter_secure_storage, which maps to
 /// the Android Keystore, Windows Credential Manager / DPAPI and Keychain.
 class PlatformSecretStore implements SecretStore {
-  PlatformSecretStore({FlutterSecureStorage? storage})
-    : _storage =
-          storage ??
-          const FlutterSecureStorage(
-            aOptions: AndroidOptions(),
-            lOptions: LinuxOptions(),
-            wOptions: WindowsOptions(),
-          );
+  PlatformSecretStore([this._localFallback]);
 
-  final FlutterSecureStorage _storage;
+  static const FlutterSecureStorage _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions(),
+    lOptions: LinuxOptions(),
+    wOptions: WindowsOptions(),
+  );
+
   final LinuxSecretStore _linux = LinuxSecretStore();
+  LocalEncryptedSecretStore? _localFallback;
 
   bool get _useLinux => Platform.isLinux;
 
-  @override
-  Future<String?> read(String key) =>
-      _useLinux ? _linux.read(key) : _storage.read(key: key);
+  Future<LocalEncryptedSecretStore> _fallbackStore() async {
+    final LocalEncryptedSecretStore? existing = _localFallback;
+    if (existing != null) return existing;
+    final Directory base = await getApplicationSupportDirectory();
+    final LocalEncryptedSecretStore created = LocalEncryptedSecretStore(
+      directory: Directory('${base.path}/amethystecos'),
+    );
+    _localFallback = created;
+    return created;
+  }
 
   @override
-  Future<void> write(String key, String value) => _useLinux
-      ? _linux.write(key, value)
-      : _storage.write(key: key, value: value);
+  Future<String?> read(String key) async {
+    if (!_useLinux) return _storage.read(key: key);
+    try {
+      final String? value = await _linux.read(key);
+      if (value != null) return value;
+      final LocalEncryptedSecretStore fallback = await _fallbackStore();
+      final String? fallbackValue = await fallback.read(key);
+      if (fallbackValue == null) return null;
+      // A provider is available now: move the seed into the keyring.
+      try {
+        await _linux.write(key, fallbackValue);
+        await fallback.delete(key);
+      } on SecureStorageUnavailable {
+        // Keep the fallback until the keyring can accept the write.
+      }
+      return fallbackValue;
+    } on SecureStorageUnavailable {
+      final LocalEncryptedSecretStore fallback = await _fallbackStore();
+      return fallback.read(key);
+    }
+  }
 
   @override
-  Future<void> delete(String key) =>
-      _useLinux ? _linux.delete(key) : _storage.delete(key: key);
+  Future<void> write(String key, String value) async {
+    if (!_useLinux) {
+      await _storage.write(key: key, value: value);
+      return;
+    }
+    try {
+      await _linux.write(key, value);
+      final LocalEncryptedSecretStore fallback = await _fallbackStore();
+      await fallback.delete(key);
+    } on SecureStorageUnavailable {
+      final LocalEncryptedSecretStore fallback = await _fallbackStore();
+      await fallback.write(key, value);
+    }
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    if (!_useLinux) {
+      await _storage.delete(key: key);
+      return;
+    }
+    try {
+      await _linux.delete(key);
+    } on SecureStorageUnavailable {
+      // Still remove any local fallback copy below.
+    }
+    final LocalEncryptedSecretStore fallback = await _fallbackStore();
+    await fallback.delete(key);
+  }
 }
 
 /// Linux Secret Service storage through the app's native channel.

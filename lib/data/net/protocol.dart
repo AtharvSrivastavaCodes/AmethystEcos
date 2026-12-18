@@ -155,11 +155,6 @@ class IncomingFrame {
     return value is String ? value : null;
   }
 
-  bool? boolean(String key) {
-    final Object? value = body[key];
-    return value is bool ? value : null;
-  }
-
   int? integer(String key) {
     final Object? value = body[key];
     if (value is int) return value;

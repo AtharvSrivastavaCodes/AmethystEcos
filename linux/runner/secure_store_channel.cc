@@ -2,24 +2,27 @@
 //
 // Uses the libsecret C API directly. All failures are returned as method
 // channel errors, never as C++ exceptions, because an exception that leaves a
-// method call handler terminates the Flutter engine.
+// method handler terminates the Flutter engine.
 //
-// Each secret is stored as one libsecret item in the default collection with
+// Secrets are stored as libsecret items in the default collection with
 // attributes (account, key). The application ID keeps items private to
-// AmethystEcos.
+// AmethystEcos. When no Secret Service provider is running, the channel first
+// asks the session D-Bus to activate org.freedesktop.secrets and then tries
+// the standard systemd user units of common providers. It never stores a key
+// in plain text.
 
 #include <flutter_linux/flutter_linux.h>
 #include <gio/gio.h>
 #include <libsecret/secret.h>
 
 #include <cstring>
+#include <sstream>
 #include <string>
 
 namespace {
 
 constexpr const char* kServiceName = "org.freedesktop.secrets";
-constexpr const char* kAccountId =
-    APPLICATION_ID ".secureStore.v1";
+constexpr const char* kAccountId = APPLICATION_ID ".secureStore.v1";
 
 // Schema for current items.
 const SecretSchema kItemSchema = {
@@ -48,61 +51,339 @@ const SecretSchema kLegacySchema = {
 
 const gchar* kLegacyAccount = APPLICATION_ID ".secureStorage";
 
-struct ServiceCheck {
-  bool ok;
-  gchar* message;
+// Standard systemd user units used by Secret Service providers. Each unit is
+// probed with LoadUnit first, so missing providers are skipped quickly.
+constexpr const char* kProviderUnits[] = {
+    "oo7-daemon.service",
+    "gnome-keyring-daemon.service",
+    "ksecretd.service",
+    "kwalletd6.service",
+    "kwalletd5.service",
 };
 
-// Returns quickly when no Secret Service is reachable. It first asks the bus
-// whether the name has an owner, then asks D-Bus to activate it once. This
-// avoids blocking inside libsecret for a long activation timeout.
+struct DistroInfo {
+  std::string id;
+  std::string id_like;
+  std::string pretty_name;
+};
+
+struct ServiceCheck {
+  bool ok = false;
+  bool dbus_available = false;
+  bool activatable = false;
+  std::string owner;
+  std::string provider;
+  std::string message;
+};
+
+std::string trim(std::string value) {
+  size_t start = 0;
+  while (start < value.size() &&
+         std::isspace(static_cast<unsigned char>(value[start]))) {
+    ++start;
+  }
+  size_t end = value.size();
+  while (end > start &&
+         std::isspace(static_cast<unsigned char>(value[end - 1]))) {
+    --end;
+  }
+  return value.substr(start, end - start);
+}
+
+std::string readTextFile(const gchar* path) {
+  g_autofree gchar* contents = nullptr;
+  if (!g_file_get_contents(path, &contents, nullptr, nullptr) ||
+      contents == nullptr) {
+    return {};
+  }
+  return std::string(contents);
+}
+
+DistroInfo detectDistro() {
+  DistroInfo info;
+  std::istringstream stream(readTextFile("/etc/os-release"));
+  std::string line;
+  while (std::getline(stream, line)) {
+    const size_t equals = line.find('=');
+    if (equals == std::string::npos) continue;
+    const std::string key = line.substr(0, equals);
+    std::string value = line.substr(equals + 1);
+    if (value.size() >= 2 &&
+        ((value.front() == '"' && value.back() == '"') ||
+         (value.front() == '\'' && value.back() == '\''))) {
+      value = value.substr(1, value.size() - 2);
+    }
+    if (key == "ID") {
+      info.id = value;
+    } else if (key == "ID_LIKE") {
+      info.id_like = value;
+    } else if (key == "PRETTY_NAME") {
+      info.pretty_name = value;
+    }
+  }
+  if (info.pretty_name.empty()) {
+    info.pretty_name = info.id.empty() ? "unknown Linux distribution" : info.id;
+  }
+  return info;
+}
+
+std::string desktopEnvironment() {
+  const gchar* current = g_getenv("XDG_CURRENT_DESKTOP");
+  if (current == nullptr || current[0] == '\0') {
+    current = g_getenv("DESKTOP_SESSION");
+  }
+  const std::string value = current == nullptr ? "" : trim(current);
+  return value.empty() ? "unknown desktop" : value;
+}
+
+bool containsWord(const std::string& text, const std::string& word) {
+  return text.find(word) != std::string::npos;
+}
+
+std::string distroFamily(const DistroInfo& distro) {
+  const std::string ids =
+      distro.id + " " + distro.id_like;
+  if (containsWord(ids, "fedora") || containsWord(ids, "rhel") ||
+      containsWord(ids, "centos")) {
+    return "fedora";
+  }
+  if (containsWord(ids, "debian") || containsWord(ids, "ubuntu") ||
+      containsWord(ids, "mint")) {
+    return "debian";
+  }
+  if (containsWord(ids, "arch") || containsWord(ids, "manjaro")) {
+    return "arch";
+  }
+  if (containsWord(ids, "suse")) return "suse";
+  return "generic";
+}
+
+std::string recoveryInstructions(
+    const DistroInfo& distro,
+    const std::string& desktop,
+    bool dbusAvailable,
+    bool activatable) {
+  std::string out;
+  if (!dbusAvailable) {
+    out +=
+        "Start AmethystEcos from your desktop session, or set "
+        "DBUS_SESSION_BUS_ADDRESS so a session D-Bus is available.";
+    return out;
+  }
+  out += "Desktop: " + desktop + "\n";
+  out += "Distribution: " + distro.pretty_name + "\n";
+  out += "Secret Service D-Bus name: not running";
+  out += activatable ? " (activatable)\n\n" : " (not activatable)\n\n";
+  out +=
+      "Install or start a Freedesktop Secret Service provider, then click "
+      "Try again.\n\n";
+
+  const std::string family = distroFamily(distro);
+  if (family == "fedora") {
+    out +=
+        "  Fedora / RHEL: sudo dnf install oo7-daemon\n"
+        "    systemctl --user enable --now oo7-daemon.service\n";
+  } else if (family == "debian") {
+    out +=
+        "  Ubuntu / Debian / Mint / Pop!_OS: "
+        "sudo apt install gnome-keyring libsecret-1-0\n"
+        "    Then log out and log in again.\n";
+  } else if (family == "arch") {
+    out +=
+        "  Arch / Manjaro: sudo pacman -S gnome-keyring libsecret\n"
+        "    Then log out and log in again.\n";
+  } else if (family == "suse") {
+    out +=
+        "  openSUSE: sudo zypper install gnome-keyring libsecret-1\n"
+        "    Then log out and log in again.\n";
+  }
+  out +=
+      "\nOther distributions:\n"
+      "  Debian/Ubuntu family: sudo apt install gnome-keyring libsecret-1-0\n"
+      "  Arch/Manjaro:         sudo pacman -S gnome-keyring libsecret\n"
+      "  openSUSE:             sudo zypper install gnome-keyring libsecret-1\n"
+      "  Fedora/RHEL:          sudo dnf install oo7-daemon  (or gnome-keyring)\n"
+      "\nDesktop notes:\n"
+      "  GNOME, Cinnamon, MATE: GNOME Keyring usually starts with the session.\n"
+      "    Unlock the login keyring in Passwords and Keys if it is locked.\n"
+      "  XFCE: no keyring starts by default. Install gnome-keyring or "
+      "oo7-daemon\n"
+      "    and start or enable it for your user session.\n"
+      "  KDE Plasma: KWallet can provide Secret Service when its keyring is\n"
+      "    unlocked. If it does not, install gnome-keyring or oo7-daemon.\n"
+      "\nAmethystEcos never writes its private device key to a plain file.";
+  return out;
+}
+
+GVariant* callBus(GDBusConnection* bus,
+                  const gchar* destination,
+                  const gchar* path,
+                  const gchar* interface_name,
+                  const gchar* method,
+                  GVariant* parameters,
+                  const GVariantType* reply_type,
+                  gint timeout_ms) {
+  g_autoptr(GError) error = nullptr;
+  return g_dbus_connection_call_sync(
+      bus, destination, path, interface_name, method, parameters, reply_type,
+      G_DBUS_CALL_FLAGS_NONE, timeout_ms, nullptr, &error);
+}
+
+bool nameHasOwner(GDBusConnection* bus, const gchar* name) {
+  g_autoptr(GVariant) reply = callBus(
+      bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+      "org.freedesktop.DBus", "NameHasOwner", g_variant_new("(s)", name),
+      G_VARIANT_TYPE("(b)"), 1500);
+  if (reply == nullptr) return false;
+  gboolean owned = FALSE;
+  g_variant_get(reply, "(b)", &owned);
+  return owned == TRUE;
+}
+
+std::string nameOwner(GDBusConnection* bus, const gchar* name) {
+  g_autoptr(GVariant) reply = callBus(
+      bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+      "org.freedesktop.DBus", "GetNameOwner", g_variant_new("(s)", name),
+      G_VARIANT_TYPE("(s)"), 1500);
+  if (reply == nullptr) return {};
+  const gchar* owner = nullptr;
+  g_variant_get(reply, "(&s)", &owner);
+  return owner != nullptr ? std::string(owner) : std::string();
+}
+
+bool serviceIsActivatable(GDBusConnection* bus) {
+  g_autoptr(GVariant) reply = callBus(
+      bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+      "org.freedesktop.DBus", "ListActivatableNames", nullptr,
+      G_VARIANT_TYPE("(as)"), 1500);
+  if (reply == nullptr) return false;
+  g_auto(GStrv) names = nullptr;
+  g_variant_get(reply, "(^as)", &names);
+  if (names == nullptr) return false;
+  for (gchar** item = names; *item != nullptr; ++item) {
+    if (std::strcmp(*item, kServiceName) == 0) return true;
+  }
+  return false;
+}
+
+std::string providerForOwner(GDBusConnection* bus, const std::string& owner) {
+  g_autoptr(GVariant) reply = callBus(
+      bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+      "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+      g_variant_new("(s)", owner.c_str()), G_VARIANT_TYPE("(u)"), 1500);
+  if (reply == nullptr) return "unknown provider";
+  guint32 pid = 0;
+  g_variant_get(reply, "(u)", &pid);
+  if (pid == 0) return "unknown provider";
+  g_autofree gchar* comm_path =
+      g_strdup_printf("/proc/%u/comm", static_cast<unsigned>(pid));
+  const std::string comm = trim(readTextFile(comm_path));
+  if (!comm.empty()) return comm;
+  g_autofree gchar* exe_path =
+      g_strdup_printf("/proc/%u/exe", static_cast<unsigned>(pid));
+  g_autofree gchar* exe = g_file_read_link(exe_path, nullptr);
+  if (exe != nullptr) {
+    std::string name = exe;
+    const size_t slash = name.find_last_of('/');
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    if (!name.empty()) return name;
+  }
+  return "unknown provider";
+}
+
+bool waitForOwner(GDBusConnection* bus, int attempts, guint delay_ms) {
+  for (int i = 0; i < attempts; ++i) {
+    if (nameHasOwner(bus, kServiceName)) return true;
+    g_usleep(delay_ms * 1000);
+  }
+  return nameHasOwner(bus, kServiceName);
+}
+
+bool startSystemdProvider(GDBusConnection* bus) {
+  // Without a systemd user manager there is nothing to start here; D-Bus
+  // activation above already covered providers that use .service files.
+  if (!nameHasOwner(bus, "org.freedesktop.systemd1")) return false;
+  for (const char* unit : kProviderUnits) {
+    g_autoptr(GVariant) loaded = callBus(
+        bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", "LoadUnit",
+        g_variant_new("(s)", unit), G_VARIANT_TYPE("(o)"), 700);
+    if (loaded == nullptr) continue;
+    g_autoptr(GVariant) started = callBus(
+        bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", "StartUnit",
+        g_variant_new("(ss)", unit, "replace"), G_VARIANT_TYPE("(o)"), 6000);
+    if (started == nullptr) continue;
+    if (waitForOwner(bus, 40, 100)) return true;
+  }
+  return false;
+}
+
+void logUnavailableOnce() {
+  static bool logged = false;
+  if (logged) return;
+  logged = true;
+  g_message(
+      "amethystecos secure store: Secret Service unavailable; using the "
+      "encrypted local fallback when possible");
+}
+
 ServiceCheck checkSecretService() {
+  ServiceCheck result;
   g_autoptr(GError) error = nullptr;
   g_autoptr(GDBusConnection) bus =
       g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+  const DistroInfo distro = detectDistro();
+  const std::string desktop = desktopEnvironment();
   if (bus == nullptr) {
-    return {false,
-            g_strdup_printf(
-                "No D-Bus session bus is available (%s). A desktop session "
-                "with a Secret Service keyring is required.",
-                error != nullptr ? error->message : "unknown error")};
+    result.message =
+        "No D-Bus session bus is available. " +
+        recoveryInstructions(distro, desktop, false, false);
+    return result;
+  }
+  result.dbus_available = true;
+
+  std::string owner = nameOwner(bus, kServiceName);
+  if (owner.empty()) {
+    result.activatable = serviceIsActivatable(bus);
+    if (result.activatable) {
+      // D-Bus activation covers providers with a standard .service file
+      // (GNOME Keyring, KWallet, KeePassXC and similar).
+      g_autoptr(GVariant) started = callBus(
+          bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+          "org.freedesktop.DBus", "StartServiceByName",
+          g_variant_new("(su)", kServiceName, static_cast<guint32>(0)),
+          G_VARIANT_TYPE("(u)"), 4000);
+      (void)started;
+      if (waitForOwner(bus, 30, 100)) owner = nameOwner(bus, kServiceName);
+    }
+  }
+  if (owner.empty()) {
+    // Fedora and some Arch/openSUSE packages ship the provider as a systemd
+    // user unit instead of a D-Bus activation file. Start an installed unit
+    // for the current user without needing root.
+    if (startSystemdProvider(bus)) owner = nameOwner(bus, kServiceName);
   }
 
-  auto nameHasOwner = [&]() -> bool {
-    g_autoptr(GError) callError = nullptr;
-    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
-        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-        "org.freedesktop.DBus", "NameHasOwner",
-        g_variant_new("(s)", kServiceName), G_VARIANT_TYPE("(b)"),
-        G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, &callError);
-    if (reply == nullptr) return false;
-    gboolean owned = FALSE;
-    g_variant_get(reply, "(b)", &owned);
-    return owned == TRUE;
-  };
-
-  if (nameHasOwner()) return {true, nullptr};
-
-  // Try D-Bus activation once. Failure is reported, not fatal.
-  {
-    g_autoptr(GError) callError = nullptr;
-    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
-        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-        "org.freedesktop.DBus", "StartServiceByName",
-        g_variant_new("(su)", kServiceName, 0), G_VARIANT_TYPE("(u)"),
-        G_DBUS_CALL_FLAGS_NONE, 3000, nullptr, &callError);
-    (void)reply;
+  if (!owner.empty()) {
+    result.ok = true;
+    result.owner = owner;
+    result.provider = providerForOwner(bus, owner);
+    static bool provider_logged = false;
+    if (!provider_logged) {
+      g_message("amethystecos secure store: using %s",
+                result.provider.c_str());
+      provider_logged = true;
+    }
+    return result;
   }
-  if (nameHasOwner()) return {true, nullptr};
 
-  return {
-      false,
-      g_strdup(
-          "The Secret Service keyring (org.freedesktop.secrets) is not "
-          "running. Start a keyring service for your desktop session (for "
-          "example: 'systemctl --user enable --now oo7-daemon' on Fedora XFCE, "
-          "or install and start gnome-keyring) and try again. AmethystEcos "
-          "does not store its private device key in plain text.")};
+  result.activatable = result.activatable || serviceIsActivatable(bus);
+  result.message =
+      "The desktop Secret Service (org.freedesktop.secrets) is not "
+      "available.\n\n" +
+      recoveryInstructions(distro, desktop, true, result.activatable);
+  return result;
 }
 
 FlMethodResponse* errorResponse(const char* code, const char* message) {
@@ -115,7 +396,8 @@ FlMethodResponse* secretError(const char* context, GError* error) {
       g_error_matches(error, SECRET_ERROR, SECRET_ERROR_IS_LOCKED)) {
     return errorResponse(
         "KeyringLocked",
-        "The login keyring is locked. Unlock it and try again.");
+        "The login keyring is locked. Unlock it in your desktop keyring "
+        "application and try again.");
   }
   g_autofree gchar* safe = g_utf8_make_valid(
       error != nullptr ? error->message : "unknown error", -1);
@@ -126,11 +408,10 @@ FlMethodResponse* secretError(const char* context, GError* error) {
 }
 
 FlMethodResponse* handleRead(const gchar* key, bool legacy) {
-  ServiceCheck check = checkSecretService();
+  const ServiceCheck check = checkSecretService();
   if (!check.ok) {
-    g_autofree gchar* message = check.message;
-    g_warning("amethystecos secure store unavailable: %s", message);
-    return errorResponse("SecureStorageUnavailable", message);
+    logUnavailableOnce();
+    return errorResponse("SecureStorageUnavailable", check.message.c_str());
   }
 
   g_autoptr(GError) error = nullptr;
@@ -157,11 +438,10 @@ FlMethodResponse* handleRead(const gchar* key, bool legacy) {
 }
 
 FlMethodResponse* handleWrite(const gchar* key, const gchar* value) {
-  ServiceCheck check = checkSecretService();
+  const ServiceCheck check = checkSecretService();
   if (!check.ok) {
-    g_autofree gchar* message = check.message;
-    g_warning("amethystecos secure store unavailable: %s", message);
-    return errorResponse("SecureStorageUnavailable", message);
+    logUnavailableOnce();
+    return errorResponse("SecureStorageUnavailable", check.message.c_str());
   }
 
   g_autoptr(GError) error = nullptr;
@@ -181,11 +461,10 @@ FlMethodResponse* handleWrite(const gchar* key, const gchar* value) {
 }
 
 FlMethodResponse* handleDelete(const gchar* key) {
-  ServiceCheck check = checkSecretService();
+  const ServiceCheck check = checkSecretService();
   if (!check.ok) {
-    g_autofree gchar* message = check.message;
-    g_warning("amethystecos secure store unavailable: %s", message);
-    return errorResponse("SecureStorageUnavailable", message);
+    logUnavailableOnce();
+    return errorResponse("SecureStorageUnavailable", check.message.c_str());
   }
 
   g_autoptr(GError) error = nullptr;
@@ -198,7 +477,8 @@ FlMethodResponse* handleDelete(const gchar* key) {
   return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
 }
 
-void method_call_cb(FlMethodChannel* channel, FlMethodCall* method_call,
+void method_call_cb(FlMethodChannel* channel,
+                    FlMethodCall* method_call,
                     gpointer user_data) {
   (void)channel;
   (void)user_data;
@@ -206,9 +486,9 @@ void method_call_cb(FlMethodChannel* channel, FlMethodCall* method_call,
   FlValue* args = fl_method_call_get_args(method_call);
   const bool argsIsMap =
       args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP;
-  const bool needsArgs = strcmp(method, "read") == 0 ||
-                         strcmp(method, "write") == 0 ||
-                         strcmp(method, "delete") == 0;
+  const bool needsArgs = std::strcmp(method, "read") == 0 ||
+                         std::strcmp(method, "write") == 0 ||
+                         std::strcmp(method, "delete") == 0;
   if (needsArgs && !argsIsMap) {
     g_autoptr(FlMethodResponse) response = errorResponse(
         "BadArguments", "Secure storage arguments must be a map.");
@@ -220,32 +500,34 @@ void method_call_cb(FlMethodChannel* channel, FlMethodCall* method_call,
       argsIsMap ? fl_value_lookup_string(args, "key") : nullptr;
   FlValue* valueField =
       argsIsMap ? fl_value_lookup_string(args, "value") : nullptr;
-  const gchar* key = (keyValue != nullptr &&
-                      fl_value_get_type(keyValue) == FL_VALUE_TYPE_STRING)
-                         ? fl_value_get_string(keyValue)
-                         : nullptr;
-  const gchar* value = (valueField != nullptr &&
-                        fl_value_get_type(valueField) == FL_VALUE_TYPE_STRING)
-                           ? fl_value_get_string(valueField)
-                           : nullptr;
+  const gchar* key =
+      (keyValue != nullptr &&
+       fl_value_get_type(keyValue) == FL_VALUE_TYPE_STRING)
+          ? fl_value_get_string(keyValue)
+          : nullptr;
+  const gchar* value =
+      (valueField != nullptr &&
+       fl_value_get_type(valueField) == FL_VALUE_TYPE_STRING)
+          ? fl_value_get_string(valueField)
+          : nullptr;
 
   g_autoptr(FlMethodResponse) response = nullptr;
-  if (strcmp(method, "read") == 0 && key != nullptr) {
+  if (std::strcmp(method, "read") == 0 && key != nullptr) {
     response = handleRead(key, false);
-  } else if (strcmp(method, "readLegacy") == 0) {
+  } else if (std::strcmp(method, "readLegacy") == 0) {
     response = handleRead(nullptr, true);
-  } else if (strcmp(method, "write") == 0 && key != nullptr &&
+  } else if (std::strcmp(method, "write") == 0 && key != nullptr &&
              value != nullptr) {
     response = handleWrite(key, value);
-  } else if (strcmp(method, "delete") == 0 && key != nullptr) {
+  } else if (std::strcmp(method, "delete") == 0 && key != nullptr) {
     response = handleDelete(key);
-  } else if (strcmp(method, "ping") == 0) {
-    ServiceCheck check = checkSecretService();
+  } else if (std::strcmp(method, "ping") == 0) {
+    const ServiceCheck check = checkSecretService();
     if (check.ok) {
       response = FL_METHOD_RESPONSE(
           fl_method_success_response_new(fl_value_new_bool(TRUE)));
     } else {
-      g_autofree gchar* message = check.message;
+      g_autofree gchar* message = g_strdup(check.message.c_str());
       response = errorResponse("SecureStorageUnavailable", message);
     }
   } else {

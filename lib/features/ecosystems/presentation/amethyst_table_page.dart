@@ -226,13 +226,7 @@ class _TableHeader extends StatelessWidget {
     final TextTheme text = Theme.of(context).textTheme;
     final int online = ecosystem == null
         ? 0
-        : ecosystem!.members
-              .where(
-                (EcosystemMember member) =>
-                    member.deviceId == controller.deviceId ||
-                    controller.deviceFor(member.deviceId)?.isOnline == true,
-              )
-              .length;
+        : controller.onlineMembers(ecosystem!);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(8, 8, 14, 10),

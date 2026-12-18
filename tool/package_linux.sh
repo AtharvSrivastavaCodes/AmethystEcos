@@ -90,13 +90,14 @@ Architecture: amd64
 Maintainer: AmethystEcos <hello@amethystecos.local>
 Installed-Size: $size_kb
 Depends: libgtk-3-0, libsecret-1-0, libglib2.0-0, libc6 (>= 2.34), libstdc++6
-Recommends: network-manager | gnome-keyring | oo7-daemon
+Recommends: network-manager, gnome-keyring
 Description: Local-first device ecosystem for your Wi-Fi network
  AmethystEcos lets devices on the same local network discover each other,
  form independent ecosystems and chat in a private Amethyst Table per
  ecosystem. It needs no account, no cloud service and no internet
  connection. Device identities are Ed25519 keys; the private seed is kept
- in the desktop Secret Service keyring.
+ in the desktop Secret Service keyring when available, or in an encrypted
+ per-user local store otherwise.
 EOF
   chmod 0644 "$stage/DEBIAN/control"
 

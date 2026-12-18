@@ -36,6 +36,7 @@ class MemorySecretStore implements SecretStore {
 }
 
 /// Thrown when the operating system's secure store cannot be read or written.
+/// The message is shown to the user, so it never contains key material.
 class SecureStorageUnavailable implements Exception {
   const SecureStorageUnavailable(this.cause);
 

@@ -356,6 +356,100 @@ void main() {
     },
   );
 
+  test(
+    'a regular member cannot remove this device with a membership frame',
+    () async {
+      final Ecosystem? created = await a.createEcosystem(
+        name: 'Stable Table',
+        deviceIds: [b.deviceId],
+      );
+      final String ecosystemId = created!.id;
+      await waitFor(() => b.incomingInvitations.isNotEmpty);
+      await b.acceptInvitation(b.incomingInvitations.single.id);
+      await waitFor(
+        () => a.ecosystemById(ecosystemId)?.contains(b.deviceId) ?? false,
+      );
+
+      final Ecosystem current = b.ecosystemById(ecosystemId)!;
+      final Map<String, Object?> forged = current.toJson();
+      forged['revision'] = current.revision + 1;
+      forged['members'] = [
+        for (final EcosystemMember member in current.members)
+          if (member.deviceId == b.deviceId) member.toJson(),
+      ];
+      final bool sent = await meshes[b.deviceId]!.send(
+        a.deviceId,
+        'membership',
+        forged,
+      );
+      expect(sent, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(a.ecosystemById(ecosystemId), isNotNull);
+      expect(a.ecosystemById(ecosystemId)!.contains(a.deviceId), isTrue);
+    },
+  );
+
+  test('a relayed message keeps the original sender id', () async {
+    final Directory dirC = await Directory.systemTemp.createTemp(
+      'amethyst_sync_c',
+    );
+    final EcosystemController c = await start(dirC);
+    try {
+      await connect(a, c);
+      await connect(b, c);
+      final String bId = b.deviceId;
+      final String cId = c.deviceId;
+
+      final Ecosystem? created = await a.createEcosystem(
+        name: 'Relay Table',
+        deviceIds: [bId, cId],
+      );
+      final String ecosystemId = created!.id;
+      await waitFor(() => b.incomingInvitations.isNotEmpty);
+      await b.acceptInvitation(b.incomingInvitations.single.id);
+      await waitFor(() => c.incomingInvitations.isNotEmpty);
+      await c.acceptInvitation(c.incomingInvitations.single.id);
+      await waitFor(
+        () =>
+            (a.ecosystemById(ecosystemId)?.contains(bId) ?? false) &&
+            (a.ecosystemById(ecosystemId)?.contains(cId) ?? false),
+      );
+      await a.openTable(ecosystemId);
+
+      // B sends to C only. C relays the valid message to A, and A must store
+      // it with B as the author, not with the relaying peer C.
+      final bool sent = await meshes[bId]!.send(cId, 'msg', {
+        'messageId': 'msg_relayed_1',
+        'ecosystemId': ecosystemId,
+        'senderId': bId,
+        'senderName': b.deviceName,
+        'kind': 'text',
+        'body': 'relayed through a peer',
+        'sentAt': DateTime.now().millisecondsSinceEpoch,
+        'seq': 1,
+        'protocolVersion': 1,
+      });
+      expect(sent, isTrue);
+      await waitFor(
+        () => a
+            .messagesFor(ecosystemId)
+            .any((ChatMessage m) => m.id == 'msg_relayed_1'),
+        reason: 'relayed message to arrive',
+      );
+      final ChatMessage message = a
+          .messagesFor(ecosystemId)
+          .singleWhere((ChatMessage m) => m.id == 'msg_relayed_1');
+      expect(message.senderId, bId);
+      expect(message.mine, isFalse);
+      expect(message.body, 'relayed through a peer');
+    } finally {
+      controllers.remove(c);
+      c.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await dirC.delete(recursive: true);
+    }
+  });
+
   test('the last opened ecosystem is restored after restart', () async {
     final Ecosystem? created = await a.createEcosystem(
       name: 'Restore Lab',

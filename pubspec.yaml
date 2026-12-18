@@ -13,7 +13,6 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.13.0
-  cupertino_icons: ^1.0.8
   cryptography: ^2.9.0
   path_provider: ^2.1.6
   sqlite3: ^3.9.3

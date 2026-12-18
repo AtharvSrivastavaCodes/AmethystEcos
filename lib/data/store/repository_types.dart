@@ -30,13 +30,11 @@ class MessageMeta {
     required this.id,
     required this.senderId,
     required this.seq,
-    required this.createdAtMs,
   });
 
   final String id;
   final String senderId;
   final int seq;
-  final int createdAtMs;
 }
 
 /// Local persistence contract shared by the SQLite (native) and in-memory
