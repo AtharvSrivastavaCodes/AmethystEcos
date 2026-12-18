@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+export 'platform_secret_store_stub.dart'
+    if (dart.library.io) 'platform_secret_store_io.dart';
 
 /// Platform-backed storage for private key material.
 ///
@@ -11,30 +13,6 @@ abstract interface class SecretStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
   Future<void> delete(String key);
-}
-
-/// Production adapter around [FlutterSecureStorage].
-class PlatformSecretStore implements SecretStore {
-  PlatformSecretStore({FlutterSecureStorage? storage})
-    : _storage =
-          storage ??
-          const FlutterSecureStorage(
-            aOptions: AndroidOptions(),
-            lOptions: LinuxOptions(),
-            wOptions: WindowsOptions(),
-          );
-
-  final FlutterSecureStorage _storage;
-
-  @override
-  Future<String?> read(String key) => _storage.read(key: key);
-
-  @override
-  Future<void> write(String key, String value) =>
-      _storage.write(key: key, value: value);
-
-  @override
-  Future<void> delete(String key) => _storage.delete(key: key);
 }
 
 /// In-memory store used by tests and by throwaway preview runs.
@@ -64,9 +42,7 @@ class SecureStorageUnavailable implements Exception {
   final Object cause;
 
   @override
-  String toString() =>
-      'Secure key storage is unavailable. Sign in to the OS keyring or '
-      'credential store and restart the app. ($cause)';
+  String toString() => 'Secure key storage is unavailable. $cause';
 }
 
 /// Runs a secure-store operation and turns plugin failures into one clear

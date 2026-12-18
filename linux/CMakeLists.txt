@@ -74,6 +74,17 @@ set_target_properties(${BINARY_NAME}
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Plugins are installed as plain files, so CMake would keep their build-tree
+# RUNPATH (an absolute path to this source tree). Replace it with a relocatable
+# $ORIGIN path so the bundle works from /opt and passes RPM's rpath check.
+foreach(plugin ${FLUTTER_PLUGIN_LIST})
+  if(TARGET ${plugin}_plugin)
+    set_target_properties(${plugin}_plugin PROPERTIES
+      BUILD_WITH_INSTALL_RPATH TRUE
+      INSTALL_RPATH "$ORIGIN")
+  endif()
+endforeach()
+
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build
@@ -126,3 +137,10 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# The jni FFI plugin is only used by path_provider_android. Its Linux library
+# is unused and links libjvm.so with an absolute Java path, so drop it from the
+# desktop bundle. This keeps the RPM/DEB free of a Java runtime dependency.
+install(CODE "
+  file(REMOVE \"${INSTALL_BUNDLE_LIB_DIR}/libdartjni.so\")
+  " COMPONENT Runtime)

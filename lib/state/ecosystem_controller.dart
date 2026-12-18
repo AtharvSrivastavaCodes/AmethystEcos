@@ -86,7 +86,7 @@ class EcosystemController extends ChangeNotifier {
   NetworkSnapshot? get network => _network;
 
   /// True on first launch until the user confirms a device display name.
-  bool get needsOnboarding => _ready && !_onboarded;
+  bool get needsOnboarding => _ready && _error == null && !_onboarded;
 
   /// The ecosystem the user opened most recently, restored on the next start.
   String? get lastEcosystemId => _lastEcosystemId;
@@ -224,10 +224,27 @@ class EcosystemController extends ChangeNotifier {
     } on Object catch (error) {
       _error = 'Could not start AmethystEcos: $error';
       _ready = true;
+      final AppRepository? failed = _repository;
+      _repository = null;
+      try {
+        await failed?.close();
+      } on Object {
+        // Already closed or never opened.
+      }
     } finally {
       _initializing = false;
       notifyListeners();
     }
+  }
+
+  /// Tries startup again after a recoverable failure, such as a keyring that
+  /// was not running when the app opened.
+  Future<void> retryInitialize() async {
+    if (_initializing) return;
+    _error = null;
+    _ready = false;
+    notifyListeners();
+    await initialize();
   }
 
   Future<void> setActive(bool active) async {

@@ -44,11 +44,19 @@ On first launch the app:
 
 1. Loads or creates the operating system's application-support directory.
 2. Generates an Ed25519 key pair and a persistent device ID.
-3. Stores the private seed in the platform secure store through
-   `flutter_secure_storage`:
-   - Android: Keystore-backed encrypted storage (minSdk 24).
-   - Windows: Windows Credential Manager / DPAPI path in the plugin.
-   - Linux: Secret Service (libsecret). A running keyring daemon is required.
+3. Stores the private seed in the platform secure store:
+   - Android: Keystore-backed encrypted storage via `flutter_secure_storage`
+     (minSdk 24).
+   - Windows: Windows Credential Manager / DPAPI via
+     `flutter_secure_storage_windows`.
+   - Linux: Secret Service (libsecret) through the app's own native channel
+     `io.amethystecos/secure_store` (see `linux/runner/secure_store_channel.cc`).
+     Items are cached per key in the default keyring collection. A running
+     Secret Service provider such as `oo7-daemon` or `gnome-keyring` is
+     required. If it is unavailable or locked, the app shows a clear error
+     screen with a **Try again** button; it never stores the seed in plain
+     text and never aborts. Data written by older releases in the previous
+     single-item format is read once and migrated.
    - macOS: Keychain (project files are present, not a target in this pass).
 4. Writes public metadata to `identity.json`: device ID, display name, platform,
    OS string, app version, protocol version, creation time, last-seen time and
@@ -284,11 +292,11 @@ numbers are assigned per sender in file order. The old files are left untouched.
 
 ## Supported platforms
 
-| Platform | Status |
+| Platform | Status (Version 1.0.0) |
 | --- | --- |
-| Linux desktop | Target. Code paths exist; native build needs a Linux toolchain (see Limitations). |
-| Windows desktop | Target. Code paths exist; build/run needs a Windows machine with Visual Studio. |
-| Android | Target. Release APK builds with Android SDK 36 and JDK 17. Runtime on a physical device is not yet tested. |
+| Linux desktop (Fedora 45 XFCE) | Built, packaged as RPM and DEB, and launched as an ordinary user. Identity creation, keyring storage, restart persistence and the no-keyring error path were verified on Fedora. |
+| Windows desktop | Source and runner are present. `flutter build windows --release` needs a Windows host with Visual Studio; the GitHub Actions workflow builds the ZIP there. Not built or run on this Fedora host. |
+| Android | Release APK built with Android SDK 36, build-tools 36.0.0 and Flutter 3.50.3 (locally debug-signed when no release key is configured). Not installed on a physical phone in this environment. |
 | Chrome/web | UI preview only. Socket and SQLite/secure-storage native paths are not usable as a full local-network app in a browser. |
 
 ### Platform notes
@@ -309,8 +317,16 @@ numbers are assigned per sender in file order. The old files are left untouched.
 
 **Linux**
 
-- Secure storage needs a running Secret Service provider (GNOME Keyring,
-  KWallet with secret service bridge, etc.) and `libsecret`.
+- Secure storage uses the libsecret C API through the app's native channel.
+  It needs a running Secret Service provider (`org.freedesktop.secrets`) such
+  as `oo7-daemon` (installed on Fedora 45; enable with
+  `systemctl --user enable --now oo7-daemon`) or GNOME Keyring. If no provider
+  is running or the keyring is locked, the app stays open, shows the reason
+  and offers **Try again**; it does not crash and does not write the private
+  key to a file.
+- The XDG desktop portal (`org.freedesktop.portal.Desktop`) warnings printed
+  by GTK on minimal XFCE sessions are optional desktop-integration messages.
+  They do not affect AmethystEcos and are unrelated to secure storage.
 - Discovery sends broadcast and directed broadcast. Firewalls that block UDP
   45231 prevent automatic discovery; use manual connect.
 - NetworkManager/mDNS integration is not implemented.
@@ -398,11 +414,12 @@ a side rail and visible scrollbars; phones use a bottom bar with a badge.
 ## Requirements and dependencies
 
 - Flutter 3.50 or newer (Dart 3.14). Material widgets come from `material_ui`.
-- Linux: `clang`, `cmake`, `ninja`, GTK 3 development headers, libsecret
-  development headers for `flutter_secure_storage_linux`.
+- Linux: `clang`, `cmake`, `ninja`, GTK 3 development headers and libsecret
+  development headers (`libsecret-devel`). Optional packaging tools:
+  `rpm-build` for the RPM and `dpkg-deb` for the DEB.
 - Windows: Visual Studio with Desktop C++ workload.
-- Android: Android SDK with platforms 35 and 36, build-tools 36.0.0, NDK
-  28.2, CMake 3.22.1 and JDK 17; a device or emulator. Min SDK 24.
+- Android: Android SDK with platform 36, build-tools 36.0.0, NDK 28.2,
+  CMake 3.22.1 and JDK 17 or newer; a device or emulator. Min SDK 24.
 
 | Dependency | Purpose | License / status |
 | --- | --- | --- |
@@ -447,7 +464,6 @@ flutter build web --release          # build/web
 
 ### Android release signing
 
-Local release builds use the debug keystore when no signing config is present.
 To sign a store build, create `android/key.properties` (git-ignored):
 
 ```properties
@@ -457,16 +473,73 @@ keyAlias=upload
 keyPassword=***
 ```
 
-### Linux packages
+### Linux packages (RPM and DEB)
+
+The packaging scripts use the native tools (`rpmbuild` and `dpkg-deb`). They
+do not need root, `fakeroot` or `nfpm`.
 
 ```bash
 flutter build linux --release
+tool/package_linux.sh            # RPM and DEB
+```
+
+Artifacts in `dist/1.0.0/linux/`:
+
+- `AmethystEcos-1.0.0-1.fc45.x86_64.rpm`
+- `AmethystEcos-1.0.0-amd64.deb`
+
+Both install the Flutter bundle under `/opt/amethystecos/`, add the launcher
+`/usr/bin/amethystecos` (symlink), the desktop entry
+`/usr/share/applications/amethystecos.desktop` and the icon under
+`/usr/share/icons/hicolor/512x512/apps/`. The RPM declares `gtk3`, `libsecret`,
+`glib2` and recommends `oo7-daemon` or `gnome-keyring`. The DEB declares
+`libgtk-3-0`, `libsecret-1-0`, `libglib2.0-0`, `libc6` and `libstdc++6`.
+Removing a package never removes user databases or keyring items in
+`~/.local/share/` and `~/.local/share/keyrings/`.
+
+`packaging/linux/nfpm.yaml` is kept as an alternative for hosts with `nfpm`:
+
+```bash
 nfpm package -f packaging/linux/nfpm.yaml -p deb
 nfpm package -f packaging/linux/nfpm.yaml -p rpm
 ```
 
-`nfpm` writes `amethystecos_0.2.0_amd64.deb` and `.rpm` with the desktop entry
-and icon.
+### Windows package
+
+On a Windows host with Visual Studio and Flutter:
+
+```powershell
+./tool/package_windows.ps1
+```
+
+This writes `dist/1.0.0/windows/AmethystEcos-1.0.0-win-x64.zip` (full bundle:
+exe, DLLs, Flutter data and plugins) and a copy of the executable named
+`AmethystEcos-1.0.0-win-x64.exe`. The EXE must stay with the DLLs and `data/`
+folder from the ZIP. `.github/workflows/release.yml` has a `windows-latest`
+job that runs the same script and uploads the ZIP.
+
+### All release artifacts
+
+```bash
+tool/release.sh                  # Linux packages + Android APK + SHA256SUMS
+tool/release.sh linux            # Linux only
+tool/release.sh android          # Android only
+```
+
+The script writes `dist/1.0.0/SHA256SUMS` with one SHA-256 line per artifact.
+`.github/workflows/release.yml` runs the same builds on Fedora, Ubuntu,
+Android and Windows runners when a `v*` tag is pushed or the workflow is
+started manually. The workflow file is provided for CI; the Fedora, Android
+and Windows jobs were not executed in this local environment (no CI access,
+no Windows host).
+
+### Android signing
+
+`android/app/build.gradle.kts` signs release builds with `android/key.properties`
+when that file exists. Otherwise it falls back to the debug keystore, which
+produces a locally test-signed APK suitable for sideloading and testing, not
+for Play Store distribution. Keep the keystore and `key.properties` out of Git
+(they are ignored).
 
 ## Testing
 
@@ -511,12 +584,31 @@ state, multicast or notification permissions are declared.
 **Firewall:** allow private-network inbound TCP for the app's listener and UDP
 45231 if automatic discovery is needed.
 
-## Current implementation status
+## Current implementation status (Version 1.0.0)
+
+Verified in this environment (Fedora 45 XFCE, Flutter 3.50.3):
+
+- `flutter analyze` reports no issues. `flutter test` passes 40 tests
+  (31 existing plus 9 secure-storage tests).
+- Linux release bundle builds with `flutter build linux --release` and launches
+  as an ordinary user.
+- Linux identity is created once, the seed is stored in the Secret Service
+  keyring, and the same device ID is restored after restart.
+- With `oo7-daemon` stopped, the app stays open and shows a clear secure-storage
+  error screen instead of aborting; no key is written in plain text.
+- RPM and DEB packages build, contain the bundle, launcher, desktop entry and
+  icon, and declare runtime dependencies. The RPM was extracted and its
+  executable was launched as a user; a system-wide `dnf install` was not run
+  here.
+- The Android release APK builds (local debug-signed unless a release key is
+  provided). It was not installed on a physical phone in this environment.
 
 Fully implemented in code and covered by automated tests:
 
 - Persistent Ed25519 identity with device ID as public-key fingerprint.
-- OS secure storage for the private seed, with legacy file migration.
+- OS secure storage for the private seed (native libsecret channel on Linux,
+  flutter_secure_storage on Android/Windows), with legacy file migration,
+  locked/unavailable keyring errors and startup retry.
 - Device rename without identity change.
 - SQLite database with schema versioning, transactions, foreign keys, indexes
   and one-time legacy import.
@@ -542,11 +634,14 @@ Fully implemented in code and covered by automated tests:
 
 Implemented in code but not fully verified in this environment:
 
-- Native Linux desktop runtime and build.
-- Android runtime: permissions, backgrounding, lifecycle and safe-area
-  behavior on a physical device.
-- Windows build and runtime.
-- Real two-device LAN discovery/invite/chat flow.
+- Windows build and runtime (needs a Windows host with Visual Studio; see
+  `.github/workflows/release.yml`).
+- Android runtime: install, permissions, backgrounding, lifecycle and
+  safe-area behavior on a physical device.
+- Debian/Ubuntu package installation and runtime (the DEB is built on Fedora
+  and checked structurally; installing it on Debian/Ubuntu is not verified).
+- Real two-device LAN discovery/invite/chat flow across two physical devices
+  (covered by loopback integration tests only).
 
 Not implemented:
 
@@ -560,12 +655,11 @@ Not implemented:
 
 ## Known limitations and remaining platform checks
 
-- **Native build coverage in this environment:** the release APK was built on
-  a Windows host with Android SDK 36 and JDK 17. `flutter build windows
-  --release` could not run because Visual Studio with the Desktop C++ workload
-  is not installed on this host. `flutter build linux --release` was not run
-  here because the host is Windows. Automated tests run on the host Dart/Flutter
-  VM; the web build is checked for compile compatibility only.
+- **Build coverage:** Linux RPM/DEB and the Android APK were built on the
+  Fedora 45 host. `flutter build windows --release` needs a Windows host with
+  Visual Studio and was not run here; the GitHub Actions workflow builds it.
+  The Linux bundle and its extracted RPM were launched and exercised on
+  Fedora; physical Android, Debian and Windows runtime checks remain open.
 - **Web is a preview:** browsers cannot bind UDP/TCP sockets or open the SQLite
   native asset used here, so the web build uses an in-memory store and cannot
   persist, discover or sync. Web is retained only as a UI preview.
@@ -576,8 +670,13 @@ Not implemented:
   suspended by the OS. Reliable use is foreground only.
 - **Offline delivery:** no always-online relay. A disconnected member gets
   missed messages after reconnecting to a member that retained them.
-- **Linux secure storage:** requires a running Secret Service keyring. Without
-  one the app shows a secure-storage error and does not create a plaintext key.
+- **Linux secure storage:** requires a running Secret Service keyring
+  (`oo7-daemon` on Fedora XFCE, or `gnome-keyring`). Without one the app shows
+  a clear error screen with **Try again** and does not create a plaintext key.
+  On Fedora XFCE run `systemctl --user enable --now oo7-daemon` once so the
+  keyring starts with the session. The plugin is not used on Linux because its
+  native error path could terminate the process; the app uses its own
+  libsecret channel instead.
 - **Windows firewall:** inbound listener may need a private-network firewall
   allowance on first run.
 - **SSID/subnet:** not available through `dart:io`; shown diagnostics are
@@ -585,6 +684,60 @@ Not implemented:
 - **Roles:** creator/member only; no transfer of ownership or admin promotion.
 - **Testing gaps:** no emulator/device tests, no OS-level firewall tests, no
   physical two-device run, no network interruption test outside loopback.
+
+## Release 1.0.0 artifacts
+
+After `tool/release.sh` (and `tool/package_windows.ps1` on Windows):
+
+| Target | Path |
+| --- | --- |
+| Fedora RPM | `dist/1.0.0/linux/AmethystEcos-1.0.0-1.fc45.x86_64.rpm` |
+| Debian/Ubuntu DEB | `dist/1.0.0/linux/AmethystEcos-1.0.0-amd64.deb` |
+| Android APK | `dist/1.0.0/android/AmethystEcos-1.0.0-android.apk` |
+| Windows bundle | `dist/1.0.0/windows/AmethystEcos-1.0.0-win-x64.zip` |
+| Windows executable | `dist/1.0.0/windows/AmethystEcos-1.0.0-win-x64.exe` |
+| Checksums | `dist/1.0.0/SHA256SUMS` |
+
+Windows artifacts are produced on a Windows host or by the CI workflow.
+
+## Installation
+
+Fedora / RPM:
+
+```bash
+sudo dnf install ./AmethystEcos-1.0.0-1.fc45.x86_64.rpm
+amethystecos
+```
+
+Debian / Ubuntu:
+
+```bash
+sudo apt install ./AmethystEcos-1.0.0-amd64.deb
+amethystecos
+```
+
+Android: copy `AmethystEcos-1.0.0-android.apk` to the phone and allow
+installation from unknown sources, or run `adb install AmethystEcos-1.0.0-android.apk`.
+
+Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
+`AmethystEcos-1.0.0-win-x64.exe` from that folder.
+
+## Troubleshooting
+
+- **"The Secret Service keyring is not running" on Linux:** start a keyring
+  provider and click **Try again**. On Fedora XFCE:
+  `systemctl --user enable --now oo7-daemon`. On GNOME, install and start
+  `gnome-keyring` and unlock the login keyring. Verify with
+  `secret-tool lookup account test`.
+- **"Keyring is locked":** unlock the login keyring in your desktop session
+  and retry.
+- **Devices do not discover each other:** check that both are on the same
+  subnet, that the router does not isolate clients or block UDP 45231, and
+  allow inbound TCP in the firewall. Use **Devices → Connect by address** with
+  the listening port shown in **Settings** as a fallback.
+- **GTK prints `Failed to read XDG desktop portal settings` on XFCE:** this is
+  an optional desktop-portal warning from GTK. It is not caused by
+  AmethystEcos and does not affect the app or its secure storage.
 
 ## Roadmap
 

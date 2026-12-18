@@ -79,6 +79,11 @@ CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
 
+# Local temporary files
+*.tmp
+*.bak
+*.idsig
+
 # Packaged output
 /dist/
 *.deb
