@@ -9,6 +9,7 @@ BuildArch:      x86_64
 Requires:       gtk3
 Requires:       libsecret
 Requires:       glib2
+Recommends:     NetworkManager
 Recommends:     oo7-daemon
 Recommends:     gnome-keyring
 

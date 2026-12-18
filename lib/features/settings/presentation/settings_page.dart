@@ -165,6 +165,61 @@ class SettingsPage extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
+              Row(
+                children: [
+                  Icon(
+                    (controller.network?.wifi.connected ?? false)
+                        ? Icons.wifi_rounded
+                        : Icons.wifi_off_rounded,
+                    size: 16,
+                    color: AmethystColors.amethystLight,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      controller.network?.wifi.label ?? 'Checking Wi-Fi…',
+                      style: text.bodySmall?.copyWith(
+                        fontSize: 12.5,
+                        color: AmethystColors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if ((controller.network?.wifi.needsPermission ?? false) ||
+                      (controller.network?.wifi.message?.toLowerCase().contains(
+                            'location',
+                          ) ??
+                          false))
+                    TextButton(
+                      onPressed: controller.requestWifiAccess,
+                      child: const Text('Allow'),
+                    ),
+                ],
+              ),
+              if (controller.network?.wifi.message != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 4),
+                  child: Text(
+                    controller.network!.wifi.message!,
+                    style: text.bodySmall?.copyWith(fontSize: 11.5),
+                  ),
+                ),
+              if ((controller.network?.wifi.interfaceName ?? '').isNotEmpty ||
+                  (controller.network?.wifi.signalPercent ?? -1) >= 0)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    [
+                      if ((controller.network?.wifi.interfaceName ?? '')
+                          .isNotEmpty)
+                        controller.network!.wifi.interfaceName!,
+                      if ((controller.network?.wifi.signalPercent ?? -1) >= 0)
+                        '${controller.network!.wifi.signalPercent}% signal',
+                    ].join(' · '),
+                    style: text.bodySmall?.copyWith(fontSize: 11.5),
+                  ),
+                ),
+              const SizedBox(height: 6),
               Text(
                 controller.network?.summary ?? 'Checking interfaces…',
                 style: text.bodySmall?.copyWith(
@@ -192,8 +247,8 @@ class SettingsPage extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 'Interface names and addresses come from the operating system. '
-                'SSID, Wi-Fi state and subnet masks need native platform APIs '
-                'and are not shown here.',
+                'Wi-Fi state and network name come from the platform network '
+                'service. Your identity never depends on the Wi-Fi name.',
                 style: text.bodySmall?.copyWith(fontSize: 11.5),
               ),
             ],

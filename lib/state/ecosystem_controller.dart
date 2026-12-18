@@ -251,10 +251,20 @@ class EcosystemController extends ChangeNotifier {
     await _mesh?.setActive(active);
   }
 
-  /// Refreshes interface diagnostics shown in Settings and on the Devices tab.
+  /// Refreshes interface and Wi-Fi diagnostics shown in Settings and on the
+  /// Devices tab.
   Future<void> refreshNetwork() async {
     _network = await NetworkInfoService.snapshot();
     notifyListeners();
+  }
+
+  /// Asks the platform for access to the Wi-Fi name, then refreshes the
+  /// network snapshot. Android shows a runtime permission dialog; Windows and
+  /// Linux answer immediately.
+  Future<bool> requestWifiAccess() async {
+    final bool granted = await NetworkInfoService.requestWifiPermission();
+    await refreshNetwork();
+    return granted;
   }
 
   /// Renames this device without changing its device ID or keys. The new name

@@ -109,18 +109,39 @@ Structured identity fields:
 - **Forwarding:** connected members relay valid messages to other connected
   members, so chat does not depend on the creator being online.
 
-### Network interface diagnostics
+### Network interface and Wi-Fi diagnostics
 
 `NetworkInfoService` enumerates local interfaces through `dart:io` and exposes
-interface names, IPv4/IPv6 addresses and /24 broadcast hints. The Devices tab
-and Settings show the current snapshot and an error if enumeration fails.
-Discovery uses the same service for directed broadcast targets.
+interface names, IPv4/IPv6 addresses and /24 broadcast hints. It also calls the
+native method channel `io.amethystecos/network_info` to identify the Wi-Fi
+connection. The Devices tab and Settings show the current snapshot, the Wi-Fi
+status and a clear error if reading the network fails. Discovery uses the same
+service for directed broadcast targets.
 
-`dart:io` does not expose subnet masks, SSID, Wi-Fi association state or adapter
-type. The app therefore does not claim to know them. Native Linux
-(NetworkManager), Windows (WLAN API) and Android (ConnectivityManager/WifiManager/
-NSD) adapters are identified as future platform work; the current transport
-works on all three targets through sockets.
+How the Wi-Fi name is read on each platform:
+
+- **Android:** `ConnectivityManager` reports the active transport (Wi-Fi,
+  Ethernet, mobile data, VPN) and `WifiManager` reports the SSID and signal
+  strength. Android needs location/nearby-Wi-Fi permission to show the SSID.
+  The app asks for it only when you press **Allow** in Settings or Devices.
+  Turning on location services is also required by Android to expose the SSID.
+- **Windows:** the WLAN API returns the connected SSID, interface description
+  and signal quality. `GetAdaptersAddresses` reports the active transport.
+  Windows 11 may also need location access for AmethystEcos in Windows
+  Settings; otherwise the app shows a permission hint instead of the name.
+- **Linux:** NetworkManager is queried over the system D-Bus for the active
+  Wi-Fi device, SSID and signal strength. When NetworkManager is not running,
+  the app detects wireless interfaces through sysfs and tries `iwgetid` or
+  `iw` to read the SSID. Wired connections still work without Wi-Fi details.
+
+The Wi-Fi name is display-only. It is never stored in identity, database or
+log files and is never sent to other devices. Device identity never depends on
+the SSID, IP address, MAC address or hostname.
+
+Subnet masks and adapter-type internals are not exposed to Dart; the /24
+broadcast hint is only a discovery helper and the native layer supplies the
+Wi-Fi transport state above. mDNS/DNS-SD and Android NSD remain future work;
+the current transport works on all three targets through UDP/TCP sockets.
 
 ### Discovery fallback
 
@@ -303,8 +324,10 @@ numbers are assigned per sender in file order. The old files are left untouched.
 
 **Android**
 
-- Runtime permission: none beyond `INTERNET` for the current UDP broadcast +
-  TCP design. The app does not use multicast sockets, so it does not declare
+- Runtime permission: the app asks for location/nearby-Wi-Fi access only when
+  the user presses **Allow** in Settings or Devices, to display the current
+  Wi-Fi name. Without it, discovery and chat still work and the SSID is hidden.
+- The app does not use multicast sockets, so it does not declare
   `CHANGE_WIFI_MULTICAST_STATE` or acquire a `MulticastLock`.
 - Local network discovery uses broadcast sockets. Android's network security
   configuration and manufacturer battery savers may restrict background
@@ -327,13 +350,18 @@ numbers are assigned per sender in file order. The old files are left untouched.
 - The XDG desktop portal (`org.freedesktop.portal.Desktop`) warnings printed
   by GTK on minimal XFCE sessions are optional desktop-integration messages.
   They do not affect AmethystEcos and are unrelated to secure storage.
+- Wi-Fi state and SSID are read from NetworkManager over D-Bus, with sysfs +
+  `iwgetid`/`iw` as a fallback when NetworkManager is not running.
 - Discovery sends broadcast and directed broadcast. Firewalls that block UDP
   45231 prevent automatic discovery; use manual connect.
-- NetworkManager/mDNS integration is not implemented.
+- mDNS integration is not implemented.
 
 **Windows**
 
 - Secure storage uses the plugin's Windows credential adapter.
+- Wi-Fi state and SSID are read through the native WLAN API. If Windows
+  location access is off, the app shows the Wi-Fi connection state and a hint
+  to enable location access for the name.
 - Windows Defender Firewall may prompt for the app's TCP listener and UDP
   broadcast the first time it runs. Allow private networks only.
 - Native build requires Visual Studio with the Desktop C++ workload; it cannot
@@ -566,6 +594,8 @@ The test suite covers:
 - Offline message sync after reconnect without duplicates.
 - UDP beacon discovery between two meshes on loopback, automatic authenticated
   connection, encrypted frames in both directions, and discovery pause/resume.
+- Wi-Fi report parsing for connected, permission-denied, wired, malformed and
+  unavailable states, native channel error handling and endpoint parsing.
 - Manual connection from the larger device ID, rejection of forged invitation
   acceptance and non-creator membership changes, member rename propagation and
   last-opened-ecosystem restore.
@@ -577,9 +607,13 @@ Limitations.
 
 ## Permissions
 
-**Android manifest:** only `android.permission.INTERNET`. This covers the UDP
-broadcast discovery socket and TCP listener used today. No location, Wi-Fi
-state, multicast or notification permissions are declared.
+**Android manifest:** `INTERNET` for the UDP broadcast discovery socket and TCP
+listener; `ACCESS_NETWORK_STATE` and `ACCESS_WIFI_STATE` for the active
+transport; and `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` and
+`NEARBY_WIFI_DEVICES` to show the current Wi-Fi name. The location/nearby-Wi-Fi
+permission is a runtime permission asked only when the user presses **Allow**;
+the app works without it and simply hides the SSID. No multicast or
+notification permission is declared.
 
 **Firewall:** allow private-network inbound TCP for the app's listener and UDP
 45231 if automatic discovery is needed.
@@ -670,6 +704,8 @@ Not implemented:
   suspended by the OS. Reliable use is foreground only.
 - **Offline delivery:** no always-online relay. A disconnected member gets
   missed messages after reconnecting to a member that retained them.
+- **Wi-Fi name is diagnostic only:** the SSID is read from the OS, shown
+  locally, never stored and never sent to peers or used as identity.
 - **Linux secure storage:** requires a running Secret Service keyring
   (`oo7-daemon` on Fedora XFCE, or `gnome-keyring`). Without one the app shows
   a clear error screen with **Try again** and does not create a plaintext key.
@@ -679,8 +715,12 @@ Not implemented:
   libsecret channel instead.
 - **Windows firewall:** inbound listener may need a private-network firewall
   allowance on first run.
-- **SSID/subnet:** not available through `dart:io`; shown diagnostics are
-  limited to interface names and addresses.
+- **Wi-Fi name permissions:** Android requires location/nearby-Wi-Fi
+  permission and location services to expose the SSID; Windows 11 may require
+  location access. Linux needs NetworkManager (or `iwgetid`/`iw`) for the
+  SSID. Without these the app shows Wi-Fi connection state where available,
+  a clear hint, and the Allow button on Android. Subnet masks are still not
+  displayed.
 - **Roles:** creator/member only; no transfer of ownership or admin promotion.
 - **Testing gaps:** no emulator/device tests, no OS-level firewall tests, no
   physical two-device run, no network interruption test outside loopback.
@@ -748,7 +788,8 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
 - [x] Per-sender sequence sync and offline catch-up
 - [x] Manual connect fallback and network diagnostics
 - [ ] mDNS/DNS-SD and Android NSD discovery adapters
-- [ ] Native Wi-Fi/subnet information on Linux, Windows and Android
+- [x] Native Wi-Fi state and SSID on Linux, Windows and Android
+- [ ] Native subnet masks and adapter-type details
 - [x] Persist last selected ecosystem (local read positions still in memory)
 - [ ] Persist per-ecosystem read positions
 - [ ] Foreground/background delivery strategy for Android

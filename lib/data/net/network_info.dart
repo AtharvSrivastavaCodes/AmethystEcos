@@ -1,11 +1,18 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import 'wifi_info.dart';
+
+export 'wifi_info.dart';
+
 /// One local network interface and its addresses.
 ///
 /// Dart's `dart:io` exposes interface names and addresses on every target
-/// platform. Subnet masks, SSID and Wi-Fi connection state need native
-/// platform APIs and are not available through this abstraction; the hint
-/// broadcast address below assumes a /24 and is only used as a discovery hint.
+/// platform. Subnet masks and SSID come from the native network channel; the
+/// hint broadcast address below assumes a /24 and is only used as a discovery
+/// hint.
 class NetworkInterfaceInfo {
   const NetworkInterfaceInfo({
     required this.name,
@@ -31,32 +38,49 @@ class NetworkSnapshot {
   const NetworkSnapshot({
     required this.interfaces,
     required this.checkedAt,
+    this.wifi = const WifiInfo.unknown(),
     this.error,
   });
 
   final List<NetworkInterfaceInfo> interfaces;
   final DateTime checkedAt;
+  final WifiInfo wifi;
   final String? error;
 
   bool get hasNetwork => interfaces.isNotEmpty;
 
   String get summary {
     if (error != null) return 'Network unavailable';
-    if (interfaces.isEmpty) return 'No active local network interface';
-    final int addresses = interfaces.fold<int>(
-      0,
-      (int total, NetworkInterfaceInfo item) =>
-          total + item.ipv4.length + item.ipv6.length,
-    );
-    return '${interfaces.length} interface${interfaces.length == 1 ? '' : 's'} · '
-        '$addresses address${addresses == 1 ? '' : 'es'}';
+    final String base;
+    if (interfaces.isEmpty) {
+      base = 'No active local network interface';
+    } else {
+      final int addresses = interfaces.fold<int>(
+        0,
+        (int total, NetworkInterfaceInfo item) =>
+            total + item.ipv4.length + item.ipv6.length,
+      );
+      base =
+          '${interfaces.length} interface${interfaces.length == 1 ? '' : 's'} · '
+          '$addresses address${addresses == 1 ? '' : 'es'}';
+    }
+    final String wifiLabel = wifi.summaryLabel;
+    return wifiLabel.isEmpty ? base : '$wifiLabel · $base';
   }
 }
 
-/// Cross-platform interface enumeration used for discovery diagnostics and
-/// broadcast targets. Works through `dart:io` on Linux, Windows and Android.
+/// Cross-platform interface and Wi-Fi diagnostics.
+///
+/// Interface names and addresses are enumerated through `dart:io`. Wi-Fi
+/// state, SSID and permission status come from the native channel
+/// `io.amethystecos/network_info`, implemented in each platform runner.
 abstract final class NetworkInfoService {
+  static const MethodChannel channel = MethodChannel(
+    'io.amethystecos/network_info',
+  );
+
   static Future<NetworkSnapshot> snapshot() async {
+    final WifiInfo wifi = await wifiInfo();
     try {
       final List<NetworkInterface> interfaces = await NetworkInterface.list(
         includeLoopback: false,
@@ -95,14 +119,119 @@ abstract final class NetworkInfoService {
       return NetworkSnapshot(
         interfaces: List<NetworkInterfaceInfo>.unmodifiable(result),
         checkedAt: DateTime.now(),
+        wifi: wifi,
       );
     } on Object catch (error) {
       return NetworkSnapshot(
         interfaces: const [],
         checkedAt: DateTime.now(),
+        wifi: wifi,
         error: '$error',
       );
     }
+  }
+
+  /// Reads Wi-Fi details from the platform channel. Never throws: when the
+  /// native channel is absent (for example in unit tests or web preview) it
+  /// falls back to interface-only detection and reports that clearly.
+  static Future<WifiInfo> wifiInfo() async {
+    if (kIsWeb) {
+      return const WifiInfo(
+        available: false,
+        connected: false,
+        transport: 'none',
+        state: WifiState.unavailable,
+        permissionGranted: false,
+        message: 'Browsers cannot read Wi-Fi details.',
+      );
+    }
+    try {
+      final Map<Object?, Object?>? raw = await channel.invokeMethod('wifiInfo');
+      if (raw == null) return _fallbackWifiInfo();
+      return WifiInfo.fromMap(raw);
+    } on MissingPluginException {
+      return _fallbackWifiInfo();
+    } on PlatformException catch (error) {
+      return WifiInfo(
+        available: false,
+        connected: false,
+        transport: 'none',
+        state: WifiState.unavailable,
+        permissionGranted: false,
+        message: error.message ?? 'The platform Wi-Fi service failed.',
+      );
+    } on Object catch (error) {
+      return WifiInfo(
+        available: false,
+        connected: false,
+        transport: 'none',
+        state: WifiState.unavailable,
+        permissionGranted: false,
+        message: '$error',
+      );
+    }
+  }
+
+  /// Asks Android for the runtime permission needed to show the Wi-Fi name.
+  /// Windows and Linux answer true without a dialog.
+  static Future<bool> requestWifiPermission() async {
+    if (kIsWeb) return false;
+    try {
+      final bool? granted = await channel.invokeMethod<bool>(
+        'requestWifiPermission',
+      );
+      return granted ?? false;
+    } on MissingPluginException {
+      return false;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Fallback used when no native channel is registered. On Linux it can still
+  /// detect a wireless interface through sysfs, but not the SSID.
+  static WifiInfo _fallbackWifiInfo() {
+    if (!kIsWeb && Platform.isLinux) {
+      try {
+        final Directory net = Directory('/sys/class/net');
+        if (net.existsSync()) {
+          for (final FileSystemEntity entity in net.listSync()) {
+            final String name = entity.path.split(Platform.pathSeparator).last;
+            if (name == 'lo') continue;
+            final bool wireless =
+                Directory('${entity.path}/wireless').existsSync() ||
+                Directory('${entity.path}/phy80211').existsSync();
+            if (!wireless) continue;
+            final File stateFile = File('${entity.path}/operstate');
+            final String state = stateFile.existsSync()
+                ? stateFile.readAsStringSync().trim()
+                : '';
+            final bool up = state == 'up';
+            return WifiInfo(
+              available: true,
+              connected: up,
+              interfaceName: name,
+              transport: up ? 'wifi' : 'none',
+              state: up ? WifiState.connected : WifiState.disconnected,
+              permissionGranted: true,
+              message: up
+                  ? 'Wi-Fi name is not available. Start NetworkManager to show it.'
+                  : null,
+            );
+          }
+        }
+      } on Object {
+        // Fall through to the generic unavailable result.
+      }
+    }
+    return const WifiInfo(
+      available: false,
+      connected: false,
+      transport: 'none',
+      state: WifiState.unavailable,
+      permissionGranted: false,
+      message: 'Wi-Fi status is not available on this platform.',
+    );
   }
 
   static Future<List<String>> broadcastTargets() async {

@@ -114,11 +114,18 @@ class _DevicesPageState extends State<DevicesPage> {
             Expanded(
               child: Text(
                 controller.network?.summary ?? 'Checking local network…',
-                maxLines: 2,
+                maxLines: 3,
                 overflow: TextOverflow.ellipsis,
                 style: text.bodySmall?.copyWith(fontSize: 11.5),
               ),
             ),
+            if (controller.network?.wifi.needsPermission ?? false) ...[
+              const SizedBox(width: 4),
+              TextButton(
+                onPressed: controller.requestWifiAccess,
+                child: const Text('Allow Wi-Fi'),
+              ),
+            ],
             const SizedBox(width: 8),
             TextButton.icon(
               onPressed: () => _connectManually(context, controller),

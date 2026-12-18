@@ -1,9 +1,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Local network only. Discovery uses a UDP broadcast on port 45231 and
          authenticated TCP connections in both directions; nothing leaves the
-         LAN and no account or cloud service is involved. Raw sockets need
-         only INTERNET; no Wi-Fi state or multicast lock is used. -->
+         LAN and no account or cloud service is involved. ACCESS_NETWORK_STATE
+         and ACCESS_WIFI_STATE read the active transport. Android needs
+         location/nearby-Wi-Fi permission to show the current Wi-Fi name; the
+         app asks for it only when you press Allow and never stores or sends
+         the SSID. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"/>
 
     <application
         android:label="AmethystEcos"
