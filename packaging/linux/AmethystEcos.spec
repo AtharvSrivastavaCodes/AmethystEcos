@@ -40,12 +40,15 @@ install -d %{buildroot}/usr/share/applications
 install -m 0644 %{desktop_file} %{buildroot}/usr/share/applications/amethystecos.desktop
 install -d %{buildroot}/usr/share/icons/hicolor/512x512/apps
 install -m 0644 %{icon_file} %{buildroot}/usr/share/icons/hicolor/512x512/apps/amethystecos.png
+install -d %{buildroot}/usr/lib/firewalld/services
+install -m 0644 %{service_file} %{buildroot}/usr/lib/firewalld/services/amethystecos.xml
 
 %files
 /opt/amethystecos
 /usr/bin/amethystecos
 /usr/share/applications/amethystecos.desktop
 /usr/share/icons/hicolor/512x512/apps/amethystecos.png
+/usr/lib/firewalld/services/amethystecos.xml
 
 %post
 if command -v update-desktop-database >/dev/null 2>&1; then

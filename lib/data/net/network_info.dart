@@ -19,12 +19,17 @@ class NetworkInterfaceInfo {
     required this.ipv4,
     required this.ipv6,
     required this.broadcastHints,
+    this.netmasks = const {},
   });
 
   final String name;
   final List<String> ipv4;
   final List<String> ipv6;
   final List<String> broadcastHints;
+
+  /// Netmask in dotted form, keyed by IPv4 address. Empty when the platform
+  /// cannot report it; discovery then assumes a /24 for that interface.
+  final Map<String, String> netmasks;
 
   String get label {
     if (ipv4.isNotEmpty) return ipv4.first;
@@ -103,6 +108,8 @@ abstract final class NetworkInfoService {
   }
 
   static Future<List<NetworkInterfaceInfo>> _localInterfaces() async {
+    final List<NetworkInterfaceInfo>? native = await _nativeInterfaces();
+    if (native != null) return native;
     final List<NetworkInterface> interfaces = await NetworkInterface.list(
       includeLoopback: false,
       includeLinkLocal: true,
@@ -138,6 +145,78 @@ abstract final class NetworkInfoService {
       return byV4 != 0 ? byV4 : a.name.compareTo(b.name);
     });
     return List<NetworkInterfaceInfo>.unmodifiable(result);
+  }
+
+  /// Reads real IPv4 netmasks and broadcast addresses from the native channel.
+  /// Linux implements `interfaces`; other targets return not-implemented and
+  /// keep the dart:io fallback above.
+  static Future<List<NetworkInterfaceInfo>?> _nativeInterfaces() async {
+    if (kIsWeb) return null;
+    try {
+      final Object? raw = await channel.invokeMethod<Object?>('interfaces');
+      if (raw is! List) return null;
+      final Map<String, _InterfaceBuilder> builders = {};
+      final List<String> order = [];
+      for (final Object? item in raw) {
+        if (item is! Map) continue;
+        final Map<Object?, Object?> data = Map<Object?, Object?>.from(item);
+        final String? name = _string(data['name']);
+        final String? address = _string(data['address']);
+        if (name == null || address == null) continue;
+        final _InterfaceBuilder builder = builders.putIfAbsent(name, () {
+          order.add(name);
+          return _InterfaceBuilder(name);
+        });
+        if (!builder.ipv4.contains(address)) builder.ipv4.add(address);
+        final String? mask = _string(data['netmask']);
+        if (mask != null) builder.netmasks[address] = mask;
+        final String? broadcast = _string(data['broadcast']);
+        if (broadcast != null && !builder.broadcasts.contains(broadcast)) {
+          builder.broadcasts.add(broadcast);
+        }
+      }
+      if (order.isEmpty) return null;
+
+      final Map<String, List<String>> ipv6ByName = {};
+      try {
+        final List<NetworkInterface> dartInterfaces =
+            await NetworkInterface.list(
+              includeLoopback: false,
+              includeLinkLocal: true,
+            );
+        for (final NetworkInterface interface in dartInterfaces) {
+          final List<String> ipv6 = [
+            for (final InternetAddress address in interface.addresses)
+              if (address.type == InternetAddressType.IPv6) address.address,
+          ];
+          if (ipv6.isNotEmpty) ipv6ByName[interface.name] = ipv6;
+        }
+      } on Object {
+        // IPv4 data from the native channel is still useful without IPv6.
+      }
+
+      final List<NetworkInterfaceInfo> result = [
+        for (final String name in order)
+          builders[name]!.build(ipv6ByName[name] ?? const []),
+      ];
+      result.sort((NetworkInterfaceInfo a, NetworkInterfaceInfo b) {
+        final int byV4 = b.ipv4.length.compareTo(a.ipv4.length);
+        return byV4 != 0 ? byV4 : a.name.compareTo(b.name);
+      });
+      return List<NetworkInterfaceInfo>.unmodifiable(result);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } on Object {
+      return null;
+    }
+  }
+
+  static String? _string(Object? value) {
+    if (value is! String) return null;
+    final String trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   static WifiInfo _unavailableWifi(String message) => WifiInfo(
@@ -241,8 +320,8 @@ abstract final class NetworkInfoService {
     }
   }
 
-  /// Unicast addresses in the local /24 of each active IPv4 interface. Used
-  /// as a fallback when a firewall drops inbound broadcast packets: the peer
+  /// Unicast addresses in the subnet of each active IPv4 interface. Used as
+  /// a fallback when a firewall drops inbound broadcast packets: the peer
   /// answers the outgoing unicast beacon, so the reply is part of that
   /// connection and can pass the firewall.
   static Future<List<String>> unicastProbeTargets() async {
@@ -250,33 +329,18 @@ abstract final class NetworkInfoService {
     try {
       final List<NetworkInterfaceInfo> interfaces = await _localInterfaces();
       final List<String> targets = [];
-      int subnets = 0;
+      const int maxTargets = 1024;
       for (final NetworkInterfaceInfo interface in interfaces) {
-        if (subnets >= 3) break;
-        final String name = interface.name.toLowerCase();
-        if (name.startsWith('docker') ||
-            name.startsWith('br-') ||
-            name.startsWith('veth') ||
-            name.startsWith('virbr') ||
-            name.startsWith('vmnet') ||
-            name.startsWith('vboxnet')) {
-          continue;
-        }
-        bool addedSubnet = false;
+        if (targets.length >= maxTargets) break;
+        if (_isVirtualInterface(interface.name)) continue;
         for (final String address in interface.ipv4) {
           if (address.startsWith('127.') || address.startsWith('169.254.')) {
             continue;
           }
-          final List<String> parts = address.split('.');
-          if (parts.length != 4) continue;
-          final String prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
-          if (!addedSubnet) {
-            addedSubnet = true;
-            subnets++;
-          }
-          for (int host = 1; host <= 254; host++) {
-            final String target = '$prefix.$host';
-            if (target != address) targets.add(target);
+          final String mask = interface.netmasks[address] ?? '255.255.255.0';
+          for (final String target in hostsInSubnet(address, mask)) {
+            if (targets.length >= maxTargets) break;
+            if (!targets.contains(target)) targets.add(target);
           }
         }
       }
@@ -284,6 +348,82 @@ abstract final class NetworkInfoService {
     } on Object {
       return const [];
     }
+  }
+
+  /// Host addresses in the IPv4 subnet described by [address] and [netmask].
+  /// Network and broadcast addresses are excluded. Subnets larger than 1024
+  /// addresses are reduced to the /24 that contains [address] so discovery
+  /// never floods a large network.
+  static List<String> hostsInSubnet(String address, String netmask) {
+    final int? ip = _parseIpv4(address);
+    final int? mask = _parseIpv4(netmask);
+    if (ip == null || mask == null) return const [];
+    final int prefix = _prefixLength(mask);
+    if (prefix < 0 || prefix > 30) return const [];
+    final int hostBits = 32 - prefix;
+    final int network = ip & mask;
+    final int broadcast = network | (~mask & 0xFFFFFFFF);
+    if ((1 << hostBits) > 1024) {
+      final int localNetwork = ip & 0xFFFFFF00;
+      return [
+        for (int host = 1; host <= 254; host++)
+          if ((localNetwork | host) != ip) _formatIpv4(localNetwork | host),
+      ];
+    }
+    return [
+      for (int candidate = network + 1; candidate < broadcast; candidate++)
+        if (candidate != ip) _formatIpv4(candidate),
+    ];
+  }
+
+  static bool _isVirtualInterface(String name) {
+    final String value = name.toLowerCase();
+    for (final String prefix in const [
+      'docker',
+      'br-',
+      'veth',
+      'virbr',
+      'vmnet',
+      'vboxnet',
+      'tun',
+      'tap',
+      'wg',
+      'zt',
+      'tailscale',
+      'podman',
+      'cni',
+      'flannel',
+    ]) {
+      if (value.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  static int? _parseIpv4(String value) {
+    final List<String> parts = value.trim().split('.');
+    if (parts.length != 4) return null;
+    int result = 0;
+    for (final String part in parts) {
+      final int? octet = int.tryParse(part);
+      if (octet == null || octet < 0 || octet > 255) return null;
+      result = (result << 8) | octet;
+    }
+    return result;
+  }
+
+  static String _formatIpv4(int value) =>
+      '${(value >> 24) & 0xFF}.${(value >> 16) & 0xFF}.'
+      '${(value >> 8) & 0xFF}.${value & 0xFF}';
+
+  static int _prefixLength(int mask) {
+    int prefix = 0;
+    int remaining = mask;
+    while (remaining != 0) {
+      if ((remaining & 0x80000000) == 0) return -1;
+      prefix++;
+      remaining = (remaining << 1) & 0xFFFFFFFF;
+    }
+    return prefix;
   }
 
   /// Parses `host:port`, `[ipv6]:port` or a bare host when [defaultPort] is
@@ -313,5 +453,24 @@ abstract final class NetworkInfoService {
     final int? port = portText != null ? int.tryParse(portText) : defaultPort;
     if (port == null || port <= 0 || port > 65535) return null;
     return (host: host, port: port);
+  }
+}
+
+class _InterfaceBuilder {
+  _InterfaceBuilder(this.name);
+
+  final String name;
+  final List<String> ipv4 = [];
+  final List<String> broadcasts = [];
+  final Map<String, String> netmasks = {};
+
+  NetworkInterfaceInfo build(List<String> ipv6) {
+    return NetworkInterfaceInfo(
+      name: name,
+      ipv4: List<String>.unmodifiable(ipv4),
+      ipv6: List<String>.unmodifiable(ipv6),
+      broadcastHints: List<String>.unmodifiable(broadcasts),
+      netmasks: Map<String, String>.unmodifiable(netmasks),
+    );
   }
 }

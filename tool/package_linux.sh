@@ -45,6 +45,7 @@ build_rpm() {
     --define "bundle_dir $BUNDLE" \
     --define "desktop_file $ROOT/packaging/linux/amethystecos.desktop" \
     --define "icon_file $ROOT/packaging/linux/amethystecos.png" \
+    --define "service_file $ROOT/packaging/linux/amethystecos.xml" \
     "$ROOT/packaging/linux/AmethystEcos.spec" >/dev/null
 
   local built
@@ -76,6 +77,9 @@ build_deb() {
   install -d "$stage/usr/share/icons/hicolor/512x512/apps"
   install -m 0644 "$ROOT/packaging/linux/amethystecos.png" \
     "$stage/usr/share/icons/hicolor/512x512/apps/amethystecos.png"
+  install -d "$stage/usr/lib/firewalld/services"
+  install -m 0644 "$ROOT/packaging/linux/amethystecos.xml" \
+    "$stage/usr/lib/firewalld/services/amethystecos.xml"
   install -d "$stage/DEBIAN"
 
   local size_kb

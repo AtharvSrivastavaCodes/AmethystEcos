@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>AmethystEcos</short>
+  <description>AmethystEcos local device discovery (UDP 45231) and direct device connections (TCP 45232) on the local network.</description>
+  <port protocol="udp" port="45231"/>
+  <port protocol="tcp" port="45232"/>
+</service>

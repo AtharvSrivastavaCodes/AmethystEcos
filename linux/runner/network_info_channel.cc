@@ -5,9 +5,14 @@
 // still detected. All failures become plain result values; the channel never
 // aborts the app.
 
+#include <arpa/inet.h>
 #include <flutter_linux/flutter_linux.h>
 #include <gio/gio.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <sys/socket.h>
 
+#include <cstdint>
 #include <cstring>
 #include <string>
 
@@ -319,6 +324,66 @@ FlValue* buildWifiValue() {
   return map;
 }
 
+// Returns the active IPv4 interfaces with their real netmask and broadcast
+// address. The Dart side uses this to send discovery broadcasts to the correct
+// subnet and to probe unicast addresses when a firewall drops broadcasts.
+FlValue* buildInterfacesValue() {
+  FlValue* list = fl_value_new_list();
+  struct ifaddrs* ifaddr = nullptr;
+  if (getifaddrs(&ifaddr) != 0) return list;
+  for (struct ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+    if (ifa->ifa_addr == nullptr || ifa->ifa_name == nullptr) continue;
+    if (ifa->ifa_addr->sa_family != AF_INET) continue;
+    if ((ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
+    if ((ifa->ifa_flags & IFF_UP) == 0) continue;
+    auto* sin = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
+    char address[INET_ADDRSTRLEN] = {0};
+    if (inet_ntop(AF_INET, &sin->sin_addr, address, sizeof(address)) ==
+        nullptr) {
+      continue;
+    }
+    char netmask[INET_ADDRSTRLEN] = {0};
+    bool has_mask = false;
+    if (ifa->ifa_netmask != nullptr) {
+      auto* mask = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_netmask);
+      if (inet_ntop(AF_INET, &mask->sin_addr, netmask, sizeof(netmask)) !=
+          nullptr) {
+        has_mask = true;
+      }
+    }
+    char broadcast[INET_ADDRSTRLEN] = {0};
+    if (has_mask && (ifa->ifa_flags & IFF_BROADCAST) != 0) {
+      auto* mask = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_netmask);
+      const uint32_t host = ntohl(sin->sin_addr.s_addr);
+      const uint32_t netmask_bits = ntohl(mask->sin_addr.s_addr);
+      struct in_addr broadcast_addr;
+      broadcast_addr.s_addr = htonl(host | ~netmask_bits);
+      inet_ntop(AF_INET, &broadcast_addr, broadcast, sizeof(broadcast));
+    }
+
+    FlValue* map = fl_value_new_map();
+    fl_value_set_string_take(map, "name", fl_value_new_string(ifa->ifa_name));
+    fl_value_set_string_take(map, "address",
+                             fl_value_new_string(address));
+    fl_value_set_string_take(
+        map, "netmask",
+        has_mask ? fl_value_new_string(netmask) : fl_value_new_null());
+    fl_value_set_string_take(
+        map, "broadcast",
+        broadcast[0] != '\0' ? fl_value_new_string(broadcast)
+                             : fl_value_new_null());
+    fl_value_set_string_take(map, "pointToPoint",
+                             fl_value_new_bool((ifa->ifa_flags &
+                                                IFF_POINTOPOINT) != 0));
+    fl_value_set_string_take(map, "multicast",
+                             fl_value_new_bool((ifa->ifa_flags &
+                                                IFF_MULTICAST) != 0));
+    fl_value_append_take(list, map);
+  }
+  freeifaddrs(ifaddr);
+  return list;
+}
+
 void method_call_cb(FlMethodChannel* channel, FlMethodCall* method_call,
                     gpointer user_data) {
   (void)channel;
@@ -328,6 +393,9 @@ void method_call_cb(FlMethodChannel* channel, FlMethodCall* method_call,
   if (strcmp(method, "wifiInfo") == 0) {
     response =
         FL_METHOD_RESPONSE(fl_method_success_response_new(buildWifiValue()));
+  } else if (strcmp(method, "interfaces") == 0) {
+    response = FL_METHOD_RESPONSE(
+        fl_method_success_response_new(buildInterfacesValue()));
   } else if (strcmp(method, "requestWifiPermission") == 0) {
     response = FL_METHOD_RESPONSE(
         fl_method_success_response_new(fl_value_new_bool(TRUE)));

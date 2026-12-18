@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -34,8 +35,25 @@ class PlatformSecretStore implements SecretStore {
 
   final LinuxSecretStore _linux = LinuxSecretStore();
   LocalEncryptedSecretStore? _localFallback;
+  bool _loggedFallback = false;
+  bool _loggedMigration = false;
 
   bool get _useLinux => Platform.isLinux;
+
+  void _log(String message) =>
+      debugPrint('[amethystecos/secure_store] $message');
+
+  void _logFallback(Object reason) {
+    if (_loggedFallback) return;
+    _loggedFallback = true;
+    _log('keyring unavailable, using the encrypted local fallback: $reason');
+  }
+
+  void _logMigration() {
+    if (_loggedMigration) return;
+    _loggedMigration = true;
+    _log('moved the local fallback item into the system keyring');
+  }
 
   Future<LocalEncryptedSecretStore> _fallbackStore() async {
     final LocalEncryptedSecretStore? existing = _localFallback;
@@ -51,24 +69,35 @@ class PlatformSecretStore implements SecretStore {
   @override
   Future<String?> read(String key) async {
     if (!_useLinux) return _storage.read(key: key);
+    final String? keyringValue;
     try {
-      final String? value = await _linux.read(key);
-      if (value != null) return value;
-      final LocalEncryptedSecretStore fallback = await _fallbackStore();
-      final String? fallbackValue = await fallback.read(key);
-      if (fallbackValue == null) return null;
-      // A provider is available now: move the seed into the keyring.
-      try {
-        await _linux.write(key, fallbackValue);
-        await fallback.delete(key);
-      } on SecureStorageUnavailable {
-        // Keep the fallback until the keyring can accept the write.
-      }
-      return fallbackValue;
-    } on SecureStorageUnavailable {
+      keyringValue = await _linux.read(key);
+    } on SecureStorageUnavailable catch (error) {
+      _logFallback(error);
       final LocalEncryptedSecretStore fallback = await _fallbackStore();
       return fallback.read(key);
     }
+    if (keyringValue != null) return keyringValue;
+    final LocalEncryptedSecretStore fallback = await _fallbackStore();
+    final String? fallbackValue = await fallback.read(key);
+    if (fallbackValue == null) return null;
+    // A provider is available now: move the seed into the keyring. Keep the
+    // fallback copy until the keyring write has really succeeded.
+    try {
+      await _linux.write(key, fallbackValue);
+    } on SecureStorageUnavailable catch (error) {
+      _log('kept the local fallback because the keyring write failed: $error');
+      return fallbackValue;
+    }
+    try {
+      await fallback.delete(key);
+      _logMigration();
+    } on SecureStorageUnavailable catch (error) {
+      // The keyring has the value; a stale fallback copy must not cause a new
+      // identity or a read failure later.
+      _log('could not remove the migrated local fallback: $error');
+    }
+    return fallbackValue;
   }
 
   @override
@@ -79,11 +108,19 @@ class PlatformSecretStore implements SecretStore {
     }
     try {
       await _linux.write(key, value);
-      final LocalEncryptedSecretStore fallback = await _fallbackStore();
-      await fallback.delete(key);
-    } on SecureStorageUnavailable {
+    } on SecureStorageUnavailable catch (error) {
+      _logFallback(error);
       final LocalEncryptedSecretStore fallback = await _fallbackStore();
       await fallback.write(key, value);
+      return;
+    }
+    // The keyring now has the current value. Remove any older fallback copy;
+    // a failure here must not write the value back into the fallback store.
+    try {
+      final LocalEncryptedSecretStore fallback = await _fallbackStore();
+      await fallback.delete(key);
+    } on Object catch (error) {
+      _log('could not remove an old local fallback copy: $error');
     }
   }
 
@@ -95,8 +132,8 @@ class PlatformSecretStore implements SecretStore {
     }
     try {
       await _linux.delete(key);
-    } on SecureStorageUnavailable {
-      // Still remove any local fallback copy below.
+    } on SecureStorageUnavailable catch (error) {
+      _log('keyring delete failed, removing the local copy only: $error');
     }
     final LocalEncryptedSecretStore fallback = await _fallbackStore();
     await fallback.delete(key);

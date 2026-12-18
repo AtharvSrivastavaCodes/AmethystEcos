@@ -196,9 +196,22 @@ class LocalEncryptedSecretStore implements SecretStore {
   static void _restrict(String path, String mode) {
     if (Platform.isWindows) return;
     try {
-      Process.runSync('chmod', <String>[mode, path]);
-    } on Object {
-      // Best effort: creating files can still succeed on unusual file systems.
+      final ProcessResult result = Process.runSync('chmod', <String>[
+        mode,
+        path,
+      ]);
+      if (result.exitCode != 0) {
+        throw SecureStorageUnavailable(
+          'Could not restrict permissions on the local encrypted key store.',
+        );
+      }
+    } on SecureStorageUnavailable {
+      rethrow;
+    } on Object catch (error) {
+      throw SecureStorageUnavailable(
+        'Could not restrict permissions on the local encrypted key store: '
+        '$error',
+      );
     }
   }
 }

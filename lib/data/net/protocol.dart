@@ -13,6 +13,11 @@ abstract final class Wire {
   static const int version = 1;
   static const String appTag = 'amethystecos';
   static const int discoveryPort = 45231;
+
+  /// Preferred TCP listener port. A stable port lets firewall and router rules
+  /// allow inbound connections; if the port is already in use the mesh falls
+  /// back to an ephemeral port and advertises it in its beacons.
+  static const int connectionPort = 45232;
   static const int discoveryIntervalSeconds = 4;
   static const int peerTimeoutSeconds = 15;
   static const int clockSkewSeconds = 300;

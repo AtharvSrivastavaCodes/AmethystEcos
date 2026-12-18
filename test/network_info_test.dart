@@ -103,6 +103,16 @@ void main() {
   group('NetworkInfoService', () {
     test('reads native Wi-Fi data into the network snapshot', () async {
       mockWifi((MethodCall call) async {
+        if (call.method == 'interfaces') {
+          return <Object?>[
+            {
+              'name': 'wlan0',
+              'address': '192.168.1.20',
+              'netmask': '255.255.255.0',
+              'broadcast': '192.168.1.255',
+            },
+          ];
+        }
         expect(call.method, 'wifiInfo');
         return {
           'available': true,
@@ -156,6 +166,106 @@ void main() {
         throw PlatformException(code: 'Denied');
       });
       expect(await NetworkInfoService.requestWifiPermission(), isFalse);
+    });
+
+    test(
+      'uses native netmasks for broadcast and unicast probe targets',
+      () async {
+        mockWifi((MethodCall call) async {
+          if (call.method == 'interfaces') {
+            return <Object?>[
+              {
+                'name': 'docker0',
+                'address': '172.17.0.1',
+                'netmask': '255.255.0.0',
+                'broadcast': '172.17.255.255',
+              },
+              {
+                'name': 'wlan0',
+                'address': '10.20.0.5',
+                'netmask': '255.255.254.0',
+                'broadcast': '10.20.1.255',
+              },
+            ];
+          }
+          return {
+            'available': true,
+            'connected': true,
+            'ssid': 'LabNet',
+            'transport': 'wifi',
+            'state': 'connected',
+          };
+        });
+
+        final NetworkSnapshot snapshot = await NetworkInfoService.snapshot();
+        final List<NetworkInterfaceInfo> wifis = snapshot.interfaces
+            .where((NetworkInterfaceInfo item) => item.name == 'wlan0')
+            .toList();
+        expect(wifis, isNotEmpty);
+        final NetworkInterfaceInfo wifi = wifis.first;
+        expect(wifi.netmasks['10.20.0.5'], '255.255.254.0');
+        expect(wifi.broadcastHints, contains('10.20.1.255'));
+
+        final List<String> probes =
+            await NetworkInfoService.unicastProbeTargets();
+        expect(probes, contains('10.20.0.1'));
+        expect(probes, contains('10.20.1.254'));
+        expect(probes, isNot(contains('10.20.0.5')));
+        expect(probes, isNot(contains('10.20.0.0')));
+        expect(probes, isNot(contains('10.20.1.255')));
+        // Virtual bridge interfaces are not flooded with probes.
+        expect(probes.where((String p) => p.startsWith('172.17.')), isEmpty);
+      },
+    );
+  });
+
+  group('hostsInSubnet', () {
+    test('enumerates a /24 and excludes network, broadcast and self', () {
+      final List<String> hosts = NetworkInfoService.hostsInSubnet(
+        '192.168.1.38',
+        '255.255.255.0',
+      );
+      expect(hosts.length, 253);
+      expect(hosts, contains('192.168.1.1'));
+      expect(hosts, contains('192.168.1.254'));
+      expect(hosts, isNot(contains('192.168.1.38')));
+      expect(hosts, isNot(contains('192.168.1.0')));
+      expect(hosts, isNot(contains('192.168.1.255')));
+    });
+
+    test('uses the real netmask for a /23 subnet', () {
+      final List<String> hosts = NetworkInfoService.hostsInSubnet(
+        '10.0.0.5',
+        '255.255.254.0',
+      );
+      expect(hosts.length, 509);
+      expect(hosts, contains('10.0.0.1'));
+      expect(hosts, contains('10.0.1.254'));
+      expect(hosts, isNot(contains('10.0.0.0')));
+      expect(hosts, isNot(contains('10.0.1.255')));
+      expect(hosts, isNot(contains('10.0.0.5')));
+    });
+
+    test('limits a large subnet to the local /24', () {
+      final List<String> hosts = NetworkInfoService.hostsInSubnet(
+        '10.1.2.3',
+        '255.255.0.0',
+      );
+      expect(hosts.length, 253);
+      expect(hosts.every((String h) => h.startsWith('10.1.2.')), isTrue);
+      expect(hosts, isNot(contains('10.1.2.3')));
+    });
+
+    test('rejects malformed addresses and masks', () {
+      expect(NetworkInfoService.hostsInSubnet('bad', '255.255.255.0'), isEmpty);
+      expect(
+        NetworkInfoService.hostsInSubnet('10.0.0.5', '255.0.255.0'),
+        isEmpty,
+      );
+      expect(
+        NetworkInfoService.hostsInSubnet('10.0.0.5', '255.255.255.255'),
+        isEmpty,
+      );
     });
   });
 

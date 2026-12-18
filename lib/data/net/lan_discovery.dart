@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import '../../core/platform/app_platform.dart';
 import '../identity/local_identity.dart';
 import '../models/ecosystem_device.dart';
@@ -40,7 +42,11 @@ class LanDiscovery {
   bool _running = false;
   int? _boundPort;
   final Map<String, DateTime> _lastReply = {};
+  final Set<String> _loggedReplies = {};
+  final Set<String> _loggedSendFailures = {};
   DateTime _lastProbe = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _log(String message) => debugPrint('[amethystecos/discovery] $message');
 
   Stream<DiscoveredPeer> get beacons => _beacons.stream;
   Stream<String> get errors => _errors.stream;
@@ -61,8 +67,15 @@ class LanDiscovery {
       );
       _socket!.broadcastEnabled = true;
       _boundPort = _socket!.port;
-      _socket!.listen(_onSocketEvent);
+      _socket!.listen(
+        _onSocketEvent,
+        onError: (Object error) => _log('browser/socket error: $error'),
+        onDone: () {
+          if (_running) _log('discovery socket closed unexpectedly');
+        },
+      );
       _running = true;
+      _log('listening on port $_boundPort (tcp $tcpPort)');
       _sendBeacon();
       _timer = Timer.periodic(interval, (_) => _sendBeacon());
     } on Object catch (error) {
@@ -70,6 +83,7 @@ class LanDiscovery {
       _socket = null;
       _boundPort = null;
       _running = false;
+      _log('could not start on port $port: $error');
       if (!_errors.isClosed) {
         _errors.add('Discovery could not start: $error');
       }
@@ -82,12 +96,19 @@ class LanDiscovery {
     _socket?.close();
     _socket = null;
     _lastReply.clear();
+    _loggedReplies.clear();
+    _loggedSendFailures.clear();
     _lastProbe = DateTime.fromMillisecondsSinceEpoch(0);
     _running = false;
   }
 
   /// Sends a beacon right away instead of waiting for the next interval.
-  void announceNow() => _sendBeacon();
+  /// With [probe] true the unicast probe throttle is reset too, so a manual
+  /// scan reaches peers right away even behind a firewall.
+  void announceNow({bool probe = false}) {
+    if (probe) _lastProbe = DateTime.fromMillisecondsSinceEpoch(0);
+    _sendBeacon();
+  }
 
   Future<void> dispose() async {
     await stop();
@@ -150,9 +171,18 @@ class LanDiscovery {
     try {
       final List<int> bytes = utf8.encode(jsonEncode(buildBeacon(reply: true)));
       socket.send(bytes, address, targetPort);
-    } on Object {
+      if (_loggedReplies.add(key)) {
+        _log('answered beacon from ${address.address}:$targetPort');
+      }
+    } on Object catch (error) {
       // The sender may have gone away; the next beacon will try again.
+      _reportSendFailure(key, '$error');
     }
+  }
+
+  void _reportSendFailure(String target, String reason) {
+    if (!_loggedSendFailures.add(target)) return;
+    _log('send to $target failed: $reason');
   }
 
   /// Parses one beacon packet. Returns null for foreign, own or malformed data.
@@ -192,43 +222,72 @@ class LanDiscovery {
   }
 
   void _sendBeacon() {
+    unawaited(_broadcastBeacon());
+  }
+
+  Future<void> _broadcastBeacon() async {
     final RawDatagramSocket? socket = _socket;
     if (socket == null || !_running) return;
     final List<int> bytes = utf8.encode(jsonEncode(buildBeacon()));
     final Set<String> targets = {'255.255.255.255', '127.0.0.1'};
-    NetworkInfoService.broadcastTargets().then((List<String> addresses) {
-      targets.addAll(addresses);
-      if (!_running) return;
-      for (final String target in targets) {
-        try {
-          final InternetAddress address = InternetAddress(target);
-          socket.send(bytes, address, port);
-          for (final int extra in extraTargets) {
-            socket.send(bytes, address, extra);
-          }
-        } on Object {
-          // A target can disappear when Wi-Fi changes; the others still send.
+    final List<String> addresses = await NetworkInfoService.broadcastTargets();
+    targets.addAll(addresses);
+    if (!_running || _socket != socket) return;
+    for (final String target in targets) {
+      try {
+        final InternetAddress address = InternetAddress(target);
+        final int sent = socket.send(bytes, address, port);
+        if (sent <= 0 && _running && _socket == socket) {
+          _reportSendFailure(target, 'sent $sent bytes');
         }
-      }
-      // Linux firewalls often drop unsolicited inbound broadcasts. A unicast
-      // probe makes each peer's answer part of an outgoing connection, which
-      // the firewall accepts. Run it at a slower pace than the broadcast.
-      if (Platform.isLinux) {
-        final DateTime now = DateTime.now();
-        if (now.difference(_lastProbe) >= const Duration(seconds: 10)) {
-          _lastProbe = now;
-          NetworkInfoService.unicastProbeTargets().then((List<String> probes) {
-            if (!_running) return;
-            for (final String target in probes) {
-              try {
-                socket.send(bytes, InternetAddress(target), port);
-              } on Object {
-                // One host can be unreachable; the others still get the probe.
-              }
-            }
-          });
+        for (final int extra in extraTargets) {
+          socket.send(bytes, address, extra);
         }
+      } on Object catch (error) {
+        // A target can disappear when Wi-Fi changes; the others still send.
+        _reportSendFailure(target, '$error');
       }
-    });
+    }
+    // Linux and Windows firewalls often drop unsolicited inbound broadcasts.
+    // A unicast probe makes each peer's answer part of an outgoing connection,
+    // which the stateful firewall accepts. Run it at a slower pace than the
+    // broadcast so the network is not flooded.
+    if (Platform.isLinux || Platform.isWindows) {
+      final DateTime now = DateTime.now();
+      if (now.difference(_lastProbe) >= const Duration(seconds: 10)) {
+        _lastProbe = now;
+        await _sendUnicastProbes(socket, bytes);
+      }
+    }
+  }
+
+  Future<void> _sendUnicastProbes(
+    RawDatagramSocket socket,
+    List<int> bytes,
+  ) async {
+    final List<String> probes = await NetworkInfoService.unicastProbeTargets();
+    if (!_running || _socket != socket) return;
+    if (probes.isEmpty) {
+      _log('no unicast probe targets (no active IPv4 subnet?)');
+      return;
+    }
+    _log('sending unicast probes to ${probes.length} addresses');
+    int sent = 0;
+    for (int i = 0; i < probes.length; i++) {
+      if (!_running || _socket != socket) return;
+      final String target = probes[i];
+      try {
+        socket.send(bytes, InternetAddress(target), port);
+        sent++;
+      } on Object catch (error) {
+        // One host can be unreachable; the others still get the probe.
+        _reportSendFailure(target, '$error');
+      }
+      // Small batches avoid overflowing Wi-Fi driver queues.
+      if (i % 16 == 15) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+    }
+    _log('sent $sent/${probes.length} unicast probes');
   }
 }

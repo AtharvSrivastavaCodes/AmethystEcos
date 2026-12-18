@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import '../../core/platform/app_platform.dart';
 import '../identity/local_identity.dart';
 import '../models/ecosystem_device.dart';
@@ -96,7 +98,11 @@ class LanMesh {
   final Map<String, DiscoveredPeer> _peers = {};
   final Map<String, _PeerSession> _sessions = {};
   final Map<String, DateTime> _dialAttempts = {};
+  final Set<String> _dialing = {};
+  final Set<String> _loggedPeers = {};
   final FrameReplayGuard _guard = FrameReplayGuard();
+
+  void _log(String message) => debugPrint('[amethystecos/mesh] $message');
 
   ServerSocket? _server;
   LanDiscovery? _discovery;
@@ -115,7 +121,7 @@ class LanMesh {
   void updateIdentity(LocalIdentity value) {
     identity = value;
     _discovery?.updateIdentity(value);
-    _discovery?.announceNow();
+    _discovery?.announceNow(probe: true);
   }
 
   List<EcosystemDevice> get discoveredDevices {
@@ -127,11 +133,25 @@ class LanMesh {
 
   Future<void> start() async {
     if (_running) return;
-    _server = await ServerSocket.bind(
-      bindAddress ?? InternetAddress.anyIPv4,
-      0,
-      shared: false,
-    );
+    ServerSocket? server;
+    try {
+      server = await ServerSocket.bind(
+        bindAddress ?? InternetAddress.anyIPv4,
+        Wire.connectionPort,
+        shared: false,
+      );
+    } on SocketException catch (error) {
+      _log(
+        'port ${Wire.connectionPort} unavailable ($error); '
+        'using an ephemeral port',
+      );
+      server = await ServerSocket.bind(
+        bindAddress ?? InternetAddress.anyIPv4,
+        0,
+        shared: false,
+      );
+    }
+    _server = server;
     _server!.listen(
       _accept,
       onError: (Object error) {
@@ -139,6 +159,7 @@ class LanMesh {
       },
     );
     _running = true;
+    _log('TCP listener on port ${_server!.port}, discovery on $discoveryPort');
 
     if (discoveryEnabled) {
       await _startDiscovery();
@@ -194,7 +215,7 @@ class LanMesh {
 
   /// Refreshes presence and shows the scanning state for a short moment.
   void scan() {
-    _discovery?.announceNow();
+    _discovery?.announceNow(probe: true);
     _scanning = true;
     _events.add(const MeshScanChanged(true));
     _scanTimer?.cancel();
@@ -224,7 +245,14 @@ class LanMesh {
   }
 
   void _onBeacon(DiscoveredPeer peer) {
+    final bool isNew = !_peers.containsKey(peer.id);
     _peers[peer.id] = peer;
+    if (isNew || _loggedPeers.add('${peer.id}@${peer.address}:${peer.port}')) {
+      _log(
+        'peer seen: ${peer.name} (${peer.platform.storageKey}) at '
+        '${peer.address}:${peer.port}',
+      );
+    }
     _events.add(MeshPeerSeen(peer));
 
     // A device with several interfaces (or a loopback test) can send beacons
@@ -237,6 +265,7 @@ class LanMesh {
 
   Future<void> _dial(DiscoveredPeer peer) async {
     if (!_running || _sessions.containsKey(peer.id)) return;
+    if (_dialing.contains(peer.id)) return;
 
     final DateTime now = DateTime.now();
     final DateTime? last = _dialAttempts[peer.id];
@@ -244,36 +273,50 @@ class LanMesh {
       return;
     }
     _dialAttempts[peer.id] = now;
-
-    // The smaller ID dials at once. The larger ID only dials when the first
-    // direction did not connect, so a device behind an inbound firewall can
-    // still reach the other device with an outgoing connection.
-    if (identity.deviceId.compareTo(peer.id) > 0) {
-      await Future<void>.delayed(const Duration(milliseconds: 1200));
-      if (!_running || _sessions.containsKey(peer.id)) return;
-    }
-
+    _dialing.add(peer.id);
     try {
-      final Socket socket = await Socket.connect(
-        peer.address,
-        peer.port,
-        timeout: const Duration(seconds: 4),
-      );
-      socket.setOption(SocketOption.tcpNoDelay, true);
-      unawaited(
-        _handshake(PeerChannel(socket, inbound: false), expected: peer),
-      );
-    } on Object {
-      // The peer may have stopped or changed address; the next beacon retries.
+      // The smaller ID dials at once. The larger ID only dials when the first
+      // direction did not connect, so a device behind an inbound firewall can
+      // still reach the other device with an outgoing connection.
+      if (identity.deviceId.compareTo(peer.id) > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 1200));
+        if (!_running || _sessions.containsKey(peer.id)) return;
+      }
+      // Use the newest beacon address in case the peer moved during the wait.
+      final DiscoveredPeer target = _peers[peer.id] ?? peer;
+      try {
+        final Socket socket = await Socket.connect(
+          target.address,
+          target.port,
+          timeout: const Duration(seconds: 4),
+        );
+        socket.setOption(SocketOption.tcpNoDelay, true);
+        _log(
+          'dial succeeded: ${target.name} at ${target.address}:${target.port}',
+        );
+        unawaited(
+          _handshake(PeerChannel(socket, inbound: false), expected: target),
+        );
+      } on Object catch (error) {
+        // The peer may have stopped or changed address; the next beacon retries.
+        _log(
+          'dial failed: ${target.name} at ${target.address}:${target.port} '
+          '($error)',
+        );
+      }
+    } finally {
+      _dialing.remove(peer.id);
     }
   }
 
   void _accept(Socket socket) {
     if (!_running) {
+      _log('dropped connection because mesh is stopping');
       socket.destroy();
       return;
     }
     socket.setOption(SocketOption.tcpNoDelay, true);
+    _log('incoming TCP connection from ${socket.remoteAddress.address}');
     unawaited(_handshake(PeerChannel(socket, inbound: true)));
   }
 
@@ -293,11 +336,18 @@ class LanMesh {
     String? peerKeyBase64;
     // A stalled handshake must not keep a socket open forever.
     final Timer handshakeTimer = Timer(const Duration(seconds: 10), () {
-      if (cipher == null) unawaited(channel.close());
+      if (cipher == null) {
+        _log('handshake timed out with ${channel.remoteAddress}');
+        unawaited(channel.close());
+      }
     });
 
-    Future<void> reject() async {
+    Future<void> reject([String reason = 'rejected']) async {
       handshakeTimer.cancel();
+      _log(
+        'handshake rejected with ${channel.remoteAddress} '
+        '(${channel.inbound ? 'inbound' : 'outbound'}): $reason',
+      );
       await channel.close();
     }
 
@@ -328,7 +378,7 @@ class LanMesh {
         frame = null;
       }
       if (frame == null) {
-        await reject();
+        await reject('invalid JSON');
         return;
       }
 
@@ -337,7 +387,9 @@ class LanMesh {
         // fingerprint that forms its device ID.
         final List<int>? key = await _readHello(frame, channel, expected);
         if (key == null) {
-          await reject();
+          await reject(
+            'hello did not verify (type=${frame['t']}, v=${frame['v']})',
+          );
           return;
         }
         peerId = frame['id']! as String;
@@ -349,6 +401,10 @@ class LanMesh {
         peerPlatform = AppPlatformInfo.fromStorageKey(frame['p'] as String?);
         peerOs = (frame['o'] as String?) ?? '';
         helloVerified = true;
+        _log(
+          'hello from ${peerName} (${peerPlatform.storageKey}) at '
+          '${channel.remoteAddress}',
+        );
 
         // The signed auth frame proves possession of the identity key and
         // carries the ephemeral X25519 key used for the encrypted session.
@@ -378,7 +434,7 @@ class LanMesh {
         final SessionCipher active = cipher!;
         final Map<String, Object?>? clear = await active.decrypt(line);
         if (clear == null) {
-          await reject();
+          await reject('encrypted frame could not be decrypted');
           return;
         }
         verified = await verifyIncomingFrame(
@@ -388,30 +444,33 @@ class LanMesh {
         );
       }
       if (verified == null || verified.from != peerId) {
-        await reject();
+        await reject('auth frame signature/nonce/freshness failed');
         return;
       }
 
       if (cipher == null) {
         if (verified.type != 'auth' ||
             (verified.integer('v') ?? 0) != Wire.version) {
-          await reject();
+          await reject(
+            'expected auth frame (type=${verified.type}, '
+            'v=${verified.integer('v')})',
+          );
           return;
         }
         final String? epkText = verified.string('epk');
         if (epkText == null) {
-          await reject();
+          await reject('auth frame has no ephemeral key');
           return;
         }
         List<int> peerEphemeral;
         try {
           peerEphemeral = base64Decode(epkText);
         } on Object {
-          await reject();
+          await reject('auth ephemeral key is not base64');
           return;
         }
         if (peerEphemeral.length != 32) {
-          await reject();
+          await reject('auth ephemeral key has the wrong length');
           return;
         }
         final SessionCipher derived = await SessionCipher.derive(
@@ -442,7 +501,7 @@ class LanMesh {
           final bool existingIsCanonical =
               existingDialer.compareTo(existingListener) < 0;
           if (existingIsCanonical || !newIsCanonical) {
-            await reject();
+            await reject('session already exists and this connection loses');
             return;
           }
         }
@@ -461,6 +520,10 @@ class LanMesh {
           cipher: derived,
         );
         if (existing != null) unawaited(existing.channel.close());
+        _log(
+          'connected: ${device.name} (${device.platform.storageKey}) at '
+          '${channel.remoteAddress}',
+        );
         _events.add(MeshPeerConnected(device));
         return;
       }
@@ -478,8 +541,9 @@ class LanMesh {
               if (channel.isClosed) return;
               await onLine(line);
             })
-            .catchError((Object _) async {
+            .catchError((Object error) async {
               handshakeTimer.cancel();
+              _log('handshake error with ${channel.remoteAddress}: $error');
               await channel.close();
             });
       },
@@ -501,25 +565,46 @@ class LanMesh {
     PeerChannel channel,
     DiscoveredPeer? expected,
   ) async {
-    if (frame['t'] != 'hello' || frame['v'] != Wire.version) return null;
+    if (frame['t'] != 'hello') {
+      _log('first frame is not hello: type=${frame['t']}');
+      return null;
+    }
+    if (frame['v'] != Wire.version) {
+      _log('peer protocol version ${frame['v']} != $Wire.version');
+      return null;
+    }
     final Object? idValue = frame['id'];
     final Object? keyValue = frame['k'];
-    if (idValue is! String || keyValue is! String) return null;
+    if (idValue is! String || keyValue is! String) {
+      _log('hello has no device id or public key');
+      return null;
+    }
 
     Uint8List key;
     try {
       key = base64Decode(keyValue);
     } on Object {
+      _log('hello public key is not base64');
       return null;
     }
-    if (key.length != 32) return null;
-    if (await DeviceCrypto.fingerprint(key) != idValue) return null;
-    if (idValue == identity.deviceId) return null;
+    if (key.length != 32) {
+      _log('hello public key has the wrong length');
+      return null;
+    }
+    if (await DeviceCrypto.fingerprint(key) != idValue) {
+      _log('hello device id does not match its public key');
+      return null;
+    }
+    if (idValue == identity.deviceId) {
+      _log('ignored a connection from this device itself');
+      return null;
+    }
 
     // Either side may dial: the canonical connection is chosen when the
     // session is stored, and a manual connect is always allowed.
     if (expected != null) {
       if (expected.id != idValue || expected.publicKeyBase64 != keyValue) {
+        _log('peer hello does not match the discovered device');
         return null;
       }
     }
@@ -531,6 +616,7 @@ class LanMesh {
     if (session == null || session.channel != channel) return;
     _sessions.remove(deviceId);
     _guard.forget(deviceId);
+    _log('disconnected: ${session.device.name}');
     _events.add(MeshPeerDisconnected(deviceId));
   }
 
@@ -615,6 +701,8 @@ class LanMesh {
     _server = null;
     _peers.clear();
     _dialAttempts.clear();
+    _dialing.clear();
+    _loggedPeers.clear();
   }
 
   Future<void> dispose() async {

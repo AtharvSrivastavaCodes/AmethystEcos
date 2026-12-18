@@ -96,13 +96,17 @@ Structured identity fields:
 - **Discovery:** UDP IPv4 broadcast and per-interface directed broadcast on port
   45231. The beacon contains only the app tag, protocol version, device ID,
   display name, platform, OS string, TCP listener port and public key.
-- **Connection:** TCP listener on an ephemeral port in each app instance.
+- **Connection:** TCP listener on port 45232, with a fallback to an ephemeral
+  port if 45232 is already in use; the actual port is advertised in beacons.
 - **Handshake:** the device with the lexicographically smaller device ID dials
-  automatic (beacon-driven) connections, which prevents duplicate sockets. Both
-  sides send a `hello` with their public key; the receiver checks that the key
-  fingerprints to the claimed device ID, then both sides send a signed `auth`
-  frame that includes a fresh X25519 ephemeral public key. A stalled handshake
-  is closed after 10 seconds.
+  automatic (beacon-driven) connections first. If that direction cannot
+  connect, the larger ID dials after a short delay, so a device behind an
+  inbound firewall can still connect with an outgoing socket. Both sides
+  accept either direction; when both succeed, the connection opened by the
+  smaller ID wins. Both sides send a `hello` with their public key; the
+  receiver checks that the key fingerprints to the claimed device ID, then both
+  sides send a signed `auth` frame that includes a fresh X25519 ephemeral
+  public key. A stalled handshake is closed after 10 seconds.
 - **Session encryption:** both sides derive directional AES-256-GCM keys with
   HKDF-SHA256 from the X25519 shared secret. Every frame after `auth` is
   encrypted and authenticated. Replayed, reordered or modified ciphertext is
@@ -118,11 +122,13 @@ Structured identity fields:
 ### Network interface and Wi-Fi diagnostics
 
 `NetworkInfoService` enumerates local interfaces through `dart:io` and exposes
-interface names, IPv4/IPv6 addresses and /24 broadcast hints. It also calls the
-native method channel `io.amethystecos/network_info` to identify the Wi-Fi
+interface names, IPv4/IPv6 addresses and broadcast hints. On Linux the native
+method channel `io.amethystecos/network_info` also returns the real IPv4
+netmask and broadcast address of each active interface via `getifaddrs`; other
+targets keep the /24 broadcast hint. The same channel identifies the Wi-Fi
 connection. The Devices tab and Settings show the current snapshot, the Wi-Fi
 status and a clear error if reading the network fails. Discovery uses the same
-service for directed broadcast targets.
+service for directed broadcast targets and unicast probes.
 
 How the Wi-Fi name is read on each platform:
 
@@ -144,18 +150,33 @@ The Wi-Fi name is display-only. It is never stored in identity, database or
 log files and is never sent to other devices. Device identity never depends on
 the SSID, IP address, MAC address or hostname.
 
-Subnet masks and adapter-type internals are not exposed to Dart; the /24
-broadcast hint is only a discovery helper and the native layer supplies the
-Wi-Fi transport state above. mDNS/DNS-SD and Android NSD remain future work;
-the current transport works on all three targets through UDP/TCP sockets.
+On platforms without native netmask data the /24 broadcast hint is only a
+discovery helper. mDNS/DNS-SD and Android NSD remain future work; the current
+transport works on all three targets through UDP/TCP sockets.
 
-### Discovery fallback
+### Discovery fallback and Linux firewalls
 
-If a router blocks broadcast, use **Devices → Connect by address** and enter the
-other device's `host:port` (the listening port is shown in Settings). The
-handshake and authentication are identical to beacon-driven connections.
+On Linux and Windows, the app also sends periodic unicast beacons to the hosts
+in its own IPv4 subnet (up to 1024 addresses; a larger subnet is reduced to
+the local /24). A peer answers with a unicast reply, which a stateful firewall
+accepts because it belongs to an outgoing flow. Pressing **Scan** sends the
+probes immediately. This lets Linux discover and connect to peers even when
+its firewall blocks unsolicited inbound broadcasts.
 
-The app does not scan subnets or send traffic outside the local network.
+For devices to dial Linux inbound (and for compatibility with older builds),
+open the app's service in the active firewalld zone:
+
+```sh
+sudo firewall-cmd --add-service=amethystecos --permanent
+sudo firewall-cmd --reload
+```
+
+The RPM and DEB packages install `/usr/lib/firewalld/services/amethystecos.xml`
+(UDP 45231, TCP 45232). Without firewalld, allow inbound UDP 45231 and TCP
+45232 in your firewall. If a router blocks LAN traffic completely, use
+**Devices → Connect by address** and enter the other device's `host:port` (the
+listening port is shown in Settings). The handshake and authentication are
+identical to beacon-driven connections.
 
 ### Presence
 
@@ -630,8 +651,10 @@ permission is a runtime permission asked only when the user presses **Allow**;
 the app works without it and simply hides the SSID. No multicast or
 notification permission is declared.
 
-**Firewall:** allow private-network inbound TCP for the app's listener and UDP
-45231 if automatic discovery is needed.
+**Firewall:** allow private-network inbound TCP for the app's listener
+(45232 when available) and UDP 45231 if automatic discovery is needed. On
+Linux with firewalld, add the installed `amethystecos` service to the active
+zone.
 
 ## Current implementation status (Version 1.0.0)
 
@@ -734,6 +757,11 @@ Not implemented:
   tested in this pass; only Fedora 45 XFCE was run here. The plugin is not used
   on Linux because its native error path could terminate the process; the app
   uses its own libsecret channel instead.
+- **Linux firewall:** outbound unicast probes and outbound TCP connections let
+  Linux discover and connect through a default firewalld public zone. Inbound
+  connections from other devices need the `amethystecos` firewalld service (or
+  UDP 45231 and TCP 45232) allowed; without that, older peers that wait for the
+  smaller ID to dial inbound cannot reach Linux.
 - **Windows firewall:** inbound listener may need a private-network firewall
   allowance on first run.
 - **Wi-Fi name permissions:** Android requires location/nearby-Wi-Fi
