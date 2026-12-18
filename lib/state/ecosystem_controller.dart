@@ -337,6 +337,9 @@ class EcosystemController extends ChangeNotifier {
       await IdentityService.saveMetadata(repository.identityFile, updated);
     }
     _identity = updated;
+    // Beacons and new handshakes must use the new name right away; without
+    // this, peers keep seeing the default name until the app restarts.
+    _mesh?.updateIdentity(updated);
 
     final List<Ecosystem> changed = [];
     for (final Ecosystem ecosystem in List<Ecosystem>.of(_ecosystems.values)) {

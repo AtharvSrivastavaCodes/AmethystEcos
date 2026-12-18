@@ -108,6 +108,18 @@ void main() {
           'body': 'and back',
         });
         expect(reverseSent, isTrue);
+
+        // A device name change reaches the other device without a restart.
+        meshA.updateIdentity(idA.copyWith(name: 'Renamed Linux Node'));
+        final bool renamed = await _waitFor(
+          () => eventsB.any(
+            (MeshEvent e) =>
+                e is MeshPeerSeen &&
+                e.peer.id == idA.deviceId &&
+                e.peer.name == 'Renamed Linux Node',
+          ),
+        );
+        expect(renamed, isTrue, reason: 'updated device name to reach peer');
         await _waitFor(() => false, timeout: const Duration(milliseconds: 300));
       } finally {
         await meshA.dispose();

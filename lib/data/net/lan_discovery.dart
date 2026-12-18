@@ -22,7 +22,7 @@ class LanDiscovery {
     this.interval = const Duration(seconds: Wire.discoveryIntervalSeconds),
   });
 
-  final LocalIdentity identity;
+  LocalIdentity identity;
   final int tcpPort;
   final int port;
   final InternetAddress? bindAddress;
@@ -39,11 +39,17 @@ class LanDiscovery {
   Timer? _timer;
   bool _running = false;
   int? _boundPort;
+  final Map<String, DateTime> _lastReply = {};
+  DateTime _lastProbe = DateTime.fromMillisecondsSinceEpoch(0);
 
   Stream<DiscoveredPeer> get beacons => _beacons.stream;
   Stream<String> get errors => _errors.stream;
   bool get isRunning => _running;
   int? get boundPort => _boundPort;
+
+  /// Updates the identity that is sent in later beacons, for example after
+  /// the user changes the device name during onboarding or in Settings.
+  void updateIdentity(LocalIdentity value) => identity = value;
 
   Future<void> start() async {
     if (_running) return;
@@ -75,6 +81,8 @@ class LanDiscovery {
     _timer = null;
     _socket?.close();
     _socket = null;
+    _lastReply.clear();
+    _lastProbe = DateTime.fromMillisecondsSinceEpoch(0);
     _running = false;
   }
 
@@ -87,7 +95,7 @@ class LanDiscovery {
     await _errors.close();
   }
 
-  Map<String, Object?> buildBeacon() => {
+  Map<String, Object?> buildBeacon({bool reply = false}) => {
     'a': Wire.appTag,
     'v': Wire.version,
     'id': identity.deviceId,
@@ -96,18 +104,55 @@ class LanDiscovery {
     'o': identity.osVersion,
     't': tcpPort,
     'k': identity.publicKeyBase64,
+    if (reply) 'r': true,
   };
 
   void _onSocketEvent(RawSocketEvent event) {
     if (event != RawSocketEvent.read) return;
     final Datagram? datagram = _socket?.receive();
     if (datagram == null) return;
+    final String payload = utf8.decode(datagram.data, allowMalformed: true);
     final DiscoveredPeer? peer = parseBeacon(
-      utf8.decode(datagram.data, allowMalformed: true),
+      payload,
       address: datagram.address.address,
       selfId: identity.deviceId,
     );
-    if (peer != null) _beacons.add(peer);
+    if (peer == null) return;
+    _beacons.add(peer);
+    if (!_isReply(payload)) {
+      // Answer every beacon with a direct unicast beacon. On systems whose
+      // firewall drops unsolicited inbound broadcasts, this reply belongs to
+      // the outgoing broadcast and can still reach the sender.
+      _sendReply(datagram.address, datagram.port);
+    }
+  }
+
+  static bool _isReply(String payload) {
+    try {
+      final Object? decoded = jsonDecode(payload);
+      return decoded is Map && decoded['r'] == true;
+    } on Object {
+      return false;
+    }
+  }
+
+  void _sendReply(InternetAddress address, int targetPort) {
+    final RawDatagramSocket? socket = _socket;
+    if (socket == null || !_running || targetPort <= 0) return;
+    final String key = '${address.address}:$targetPort';
+    final DateTime now = DateTime.now();
+    final DateTime? last = _lastReply[key];
+    if (last != null &&
+        now.difference(last) < const Duration(milliseconds: 400)) {
+      return;
+    }
+    _lastReply[key] = now;
+    try {
+      final List<int> bytes = utf8.encode(jsonEncode(buildBeacon(reply: true)));
+      socket.send(bytes, address, targetPort);
+    } on Object {
+      // The sender may have gone away; the next beacon will try again.
+    }
   }
 
   /// Parses one beacon packet. Returns null for foreign, own or malformed data.
@@ -163,6 +208,25 @@ class LanDiscovery {
           }
         } on Object {
           // A target can disappear when Wi-Fi changes; the others still send.
+        }
+      }
+      // Linux firewalls often drop unsolicited inbound broadcasts. A unicast
+      // probe makes each peer's answer part of an outgoing connection, which
+      // the firewall accepts. Run it at a slower pace than the broadcast.
+      if (Platform.isLinux) {
+        final DateTime now = DateTime.now();
+        if (now.difference(_lastProbe) >= const Duration(seconds: 10)) {
+          _lastProbe = now;
+          NetworkInfoService.unicastProbeTargets().then((List<String> probes) {
+            if (!_running) return;
+            for (final String target in probes) {
+              try {
+                socket.send(bytes, InternetAddress(target), port);
+              } on Object {
+                // One host can be unreachable; the others still get the probe.
+              }
+            }
+          });
         }
       }
     });

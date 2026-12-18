@@ -241,6 +241,51 @@ abstract final class NetworkInfoService {
     }
   }
 
+  /// Unicast addresses in the local /24 of each active IPv4 interface. Used
+  /// as a fallback when a firewall drops inbound broadcast packets: the peer
+  /// answers the outgoing unicast beacon, so the reply is part of that
+  /// connection and can pass the firewall.
+  static Future<List<String>> unicastProbeTargets() async {
+    if (kIsWeb) return const [];
+    try {
+      final List<NetworkInterfaceInfo> interfaces = await _localInterfaces();
+      final List<String> targets = [];
+      int subnets = 0;
+      for (final NetworkInterfaceInfo interface in interfaces) {
+        if (subnets >= 3) break;
+        final String name = interface.name.toLowerCase();
+        if (name.startsWith('docker') ||
+            name.startsWith('br-') ||
+            name.startsWith('veth') ||
+            name.startsWith('virbr') ||
+            name.startsWith('vmnet') ||
+            name.startsWith('vboxnet')) {
+          continue;
+        }
+        bool addedSubnet = false;
+        for (final String address in interface.ipv4) {
+          if (address.startsWith('127.') || address.startsWith('169.254.')) {
+            continue;
+          }
+          final List<String> parts = address.split('.');
+          if (parts.length != 4) continue;
+          final String prefix = '${parts[0]}.${parts[1]}.${parts[2]}';
+          if (!addedSubnet) {
+            addedSubnet = true;
+            subnets++;
+          }
+          for (int host = 1; host <= 254; host++) {
+            final String target = '$prefix.$host';
+            if (target != address) targets.add(target);
+          }
+        }
+      }
+      return targets;
+    } on Object {
+      return const [];
+    }
+  }
+
   /// Parses `host:port`, `[ipv6]:port` or a bare host when [defaultPort] is
   /// given. Returns null for invalid input.
   static ({String host, int port})? parseEndpoint(

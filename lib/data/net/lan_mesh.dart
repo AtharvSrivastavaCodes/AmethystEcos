@@ -67,9 +67,11 @@ class _PeerSession {
 /// UDP discovery plus authenticated TCP connections to the devices on the
 /// same network.
 ///
-/// Only the device with the lexicographically smaller ID dials, which keeps
-/// two devices from opening duplicate connections to each other. Every frame
-/// after the handshake is signed and replayed frames are rejected.
+/// The device with the lexicographically smaller ID dials first. If that
+/// connection cannot be made (for example, a firewall blocks inbound TCP on
+/// one device), the other device dials after a short delay. When both
+/// directions succeed, the connection opened by the smaller ID wins. Every
+/// frame after the handshake is signed and replayed frames are rejected.
 class LanMesh {
   LanMesh({
     required this.identity,
@@ -82,7 +84,7 @@ class LanMesh {
     ),
   });
 
-  final LocalIdentity identity;
+  LocalIdentity identity;
   final int discoveryPort;
   final List<int> extraDiscoveryPorts;
   final InternetAddress? bindAddress;
@@ -107,6 +109,14 @@ class LanMesh {
   int? get port => _server?.port;
   bool get isRunning => _running;
   bool isConnected(String deviceId) => _sessions.containsKey(deviceId);
+
+  /// Uses [value] for later beacons and handshakes. The device ID stays the
+  /// same; this only refreshes the display name and metadata.
+  void updateIdentity(LocalIdentity value) {
+    identity = value;
+    _discovery?.updateIdentity(value);
+    _discovery?.announceNow();
+  }
 
   List<EcosystemDevice> get discoveredDevices {
     final List<EcosystemDevice> devices = [
@@ -227,8 +237,6 @@ class LanMesh {
 
   Future<void> _dial(DiscoveredPeer peer) async {
     if (!_running || _sessions.containsKey(peer.id)) return;
-    // Deterministic initiator: the smaller device ID always dials.
-    if (identity.deviceId.compareTo(peer.id) >= 0) return;
 
     final DateTime now = DateTime.now();
     final DateTime? last = _dialAttempts[peer.id];
@@ -236,6 +244,14 @@ class LanMesh {
       return;
     }
     _dialAttempts[peer.id] = now;
+
+    // The smaller ID dials at once. The larger ID only dials when the first
+    // direction did not connect, so a device behind an inbound firewall can
+    // still reach the other device with an outgoing connection.
+    if (identity.deviceId.compareTo(peer.id) > 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      if (!_running || _sessions.containsKey(peer.id)) return;
+    }
 
     try {
       final Socket socket = await Socket.connect(
@@ -319,12 +335,7 @@ class LanMesh {
       if (!helloVerified) {
         // The first line must be the peer's hello and must match the key
         // fingerprint that forms its device ID.
-        final List<int>? key = await _readHello(
-          frame,
-          channel,
-          expected,
-          allowAnyDialer: manual,
-        );
+        final List<int>? key = await _readHello(frame, channel, expected);
         if (key == null) {
           await reject();
           return;
@@ -414,9 +425,26 @@ class LanMesh {
         handshakeTimer.cancel();
 
         final String id = peerId!;
-        if (_sessions.containsKey(id)) {
-          await reject();
-          return;
+        // Two devices can dial each other at the same time. The connection
+        // opened by the smaller device ID is preferred; if only the reverse
+        // direction works, it is accepted as the fallback.
+        final String dialerId = channel.inbound ? id : identity.deviceId;
+        final String listenerId = channel.inbound ? identity.deviceId : id;
+        final bool newIsCanonical = dialerId.compareTo(listenerId) < 0;
+        final _PeerSession? existing = _sessions[id];
+        if (existing != null) {
+          final String existingDialer = existing.channel.inbound
+              ? id
+              : identity.deviceId;
+          final String existingListener = existing.channel.inbound
+              ? identity.deviceId
+              : id;
+          final bool existingIsCanonical =
+              existingDialer.compareTo(existingListener) < 0;
+          if (existingIsCanonical || !newIsCanonical) {
+            await reject();
+            return;
+          }
         }
         final EcosystemDevice device = EcosystemDevice(
           id: id,
@@ -432,6 +460,7 @@ class LanMesh {
           device: device,
           cipher: derived,
         );
+        if (existing != null) unawaited(existing.channel.close());
         _events.add(MeshPeerConnected(device));
         return;
       }
@@ -470,9 +499,8 @@ class LanMesh {
   Future<List<int>?> _readHello(
     Map<String, Object?> frame,
     PeerChannel channel,
-    DiscoveredPeer? expected, {
-    bool allowAnyDialer = false,
-  }) async {
+    DiscoveredPeer? expected,
+  ) async {
     if (frame['t'] != 'hello' || frame['v'] != Wire.version) return null;
     final Object? idValue = frame['id'];
     final Object? keyValue = frame['k'];
@@ -488,15 +516,8 @@ class LanMesh {
     if (await DeviceCrypto.fingerprint(key) != idValue) return null;
     if (idValue == identity.deviceId) return null;
 
-    // Automatic beacon connections always let the smaller ID dial, which
-    // prevents duplicate sockets. A manual connect may come from either side.
-    final bool manualDialer = frame['manual'] == true;
-    final bool shouldBeInbound = identity.deviceId.compareTo(idValue) > 0;
-    if (channel.inbound != shouldBeInbound &&
-        !(allowAnyDialer || manualDialer)) {
-      return null;
-    }
-
+    // Either side may dial: the canonical connection is chosen when the
+    // session is stored, and a manual connect is always allowed.
     if (expected != null) {
       if (expected.id != idValue || expected.publicKeyBase64 != keyValue) {
         return null;
