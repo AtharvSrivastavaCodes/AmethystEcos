@@ -6,6 +6,7 @@
 
 void amethyst_secure_store_register(FlBinaryMessenger* messenger);
 void amethyst_network_info_register(FlBinaryMessenger* messenger);
+void amethyst_file_drop_register(FlView* view);
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -68,6 +69,7 @@ static void my_application_activate(GApplication* application) {
       fl_engine_get_binary_messenger(fl_view_get_engine(view)));
   amethyst_network_info_register(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)));
+  amethyst_file_drop_register(view);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

@@ -402,7 +402,7 @@ class LanMesh {
         peerOs = (frame['o'] as String?) ?? '';
         helloVerified = true;
         _log(
-          'hello from ${peerName} (${peerPlatform.storageKey}) at '
+          'hello from $peerName (${peerPlatform.storageKey}) at '
           '${channel.remoteAddress}',
         );
 

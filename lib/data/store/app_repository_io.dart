@@ -7,6 +7,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../../core/platform/app_platform.dart';
 import '../models/chat_message.dart';
 import '../models/ecosystem.dart';
+import '../models/file_attachment.dart';
 import '../models/ecosystem_device.dart';
 import '../models/invitation.dart';
 import 'repository_types.dart';
@@ -512,7 +513,11 @@ class _SqliteAppRepository implements AppRepository {
         message.senderName,
         message.seq,
         message.kind.name,
-        message.body,
+        // File metadata is stored as JSON in the existing body column, so the
+        // schema stays compatible with databases from earlier releases.
+        message.attachment != null
+            ? jsonEncode(message.attachment!.toJson())
+            : message.body,
         message.createdAt.millisecondsSinceEpoch,
         message.protocolVersion,
         message.status.name,
@@ -680,17 +685,26 @@ class _SqliteAppRepository implements AppRepository {
   }
 
   ChatMessage _messageFromRow(Row row, String mineDeviceId) {
+    final String rawKind = row['kind'] as String;
+    final String storedBody = row['body'] as String;
+    FileAttachment? attachment;
+    if (rawKind == MessageKind.file.name) {
+      try {
+        attachment = FileAttachment.tryParse(jsonDecode(storedBody));
+      } on Object {
+        attachment = null;
+      }
+    }
+    final bool isFile = attachment != null;
     return ChatMessage(
       id: row['message_id'] as String,
       ecosystemId: row['ecosystem_id'] as String,
       senderId: row['sender_id'] as String,
       senderName: row['sender_name'] as String,
       createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
-      body: row['body'] as String,
-      kind: MessageKind.values.firstWhere(
-        (MessageKind value) => value.name == row['kind'],
-        orElse: () => MessageKind.text,
-      ),
+      body: isFile ? attachment.name : storedBody,
+      kind: isFile ? MessageKind.file : MessageKind.text,
+      attachment: isFile ? attachment : null,
       status: MessageStatus.values.firstWhere(
         (MessageStatus value) => value.name == row['status'],
         orElse: () => MessageStatus.sent,

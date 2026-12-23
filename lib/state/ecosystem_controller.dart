@@ -1,20 +1,26 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import '../core/platform/app_platform.dart';
+import '../data/files/file_transfer_service.dart';
+import '../data/files/incoming_share.dart';
 import '../data/identity/local_identity.dart';
 import '../data/identity/secret_store.dart';
 import '../data/models/chat_message.dart';
 import '../data/models/ecosystem.dart';
 import '../data/models/ecosystem_device.dart';
+import '../data/models/file_attachment.dart';
 import '../data/models/invitation.dart';
 import '../data/net/lan_mesh.dart';
 import '../data/net/network_info.dart';
 import '../data/net/protocol.dart';
 import '../data/store/app_repository.dart';
+import 'file_transfer_state.dart';
 
 /// Builds the mesh for a given identity, so tests can disable discovery.
 typedef MeshBuilder = LanMesh Function(LocalIdentity identity);
@@ -61,6 +67,20 @@ class EcosystemController extends ChangeNotifier {
   final Set<String> _indexedEcosystems = {};
   final Map<String, Future<void>> _indexFutures = {};
   Future<void> _frameChain = Future<void>.value();
+
+  // File sharing state: shared files on disk, active receives/serves, known
+  // availability per peer, and UI progress for uploads and downloads.
+  FileTransferService? _files;
+  final Map<String, DownloadState> _downloads = {};
+  final Map<String, FileUploadState> _uploads = {};
+  final Map<String, DateTime> _uploadNotifyAt = {};
+  final List<IncomingShareFile> _pendingShares = [];
+  final Map<String, _ReceiveTransfer> _receives = {};
+  final Map<String, _ServeTransfer> _serves = {};
+  final Set<String> _pendingServeKeys = {};
+  final Map<String, _StartWaiter> _startWaiters = {};
+  final Map<String, Map<String, Set<String>>> _peerFiles = {};
+  bool _incomingShareListener = false;
 
   bool _ready = false;
   bool _initializing = false;
@@ -179,6 +199,27 @@ class EcosystemController extends ChangeNotifier {
 
   bool isConnected(String deviceId) => _mesh?.isConnected(deviceId) ?? false;
 
+  /// True only when the shared copy of this file really exists on this device.
+  bool hasLocalFile(String ecosystemId, String fileId) =>
+      _files?.hasSharedFile(ecosystemId, fileId) ?? false;
+
+  File? localFile(String ecosystemId, String fileId) =>
+      _files?.localSharedFile(ecosystemId, fileId);
+
+  DownloadState? downloadState(String ecosystemId, String fileId) =>
+      _downloads[_fileKey(ecosystemId, fileId)];
+
+  /// Files being copied into shared storage, with progress and errors.
+  List<FileUploadState> get uploads =>
+      List<FileUploadState>.unmodifiable(_uploads.values);
+
+  /// Files received from Android's share sheet, waiting for an ecosystem.
+  List<IncomingShareFile> get pendingSharedFiles =>
+      List<IncomingShareFile>.unmodifiable(_pendingShares);
+
+  /// Where verified downloads are saved on this device.
+  String? get downloadsPath => _files?.downloadRoot.path;
+
   // ------------------------------------------------------------ lifecycle
 
   Future<void> _resetRuntimeState() async {
@@ -189,6 +230,7 @@ class EcosystemController extends ChangeNotifier {
     final LanMesh? mesh = _mesh;
     _mesh = null;
     if (mesh != null) await mesh.dispose();
+    _resetFileTransfers();
     _identity = null;
     _network = null;
     _ecosystems.clear();
@@ -213,6 +255,37 @@ class EcosystemController extends ChangeNotifier {
     _error = null;
   }
 
+  /// Stops active file work without deleting verified shared files.
+  void _resetFileTransfers() {
+    for (final _ReceiveTransfer receive in _receives.values) {
+      unawaited(_abortReceiveQuietly(receive));
+    }
+    _receives.clear();
+    for (final _ServeTransfer serve in _serves.values) {
+      serve.cancel();
+    }
+    _serves.clear();
+    _pendingServeKeys.clear();
+    for (final _StartWaiter waiter in _startWaiters.values) {
+      if (!waiter.completer.isCompleted) waiter.completer.complete(null);
+    }
+    _startWaiters.clear();
+    _downloads.clear();
+    _uploads.clear();
+    _uploadNotifyAt.clear();
+    _pendingShares.clear();
+    _peerFiles.clear();
+    _files = null;
+  }
+
+  Future<void> _abortReceiveQuietly(_ReceiveTransfer receive) async {
+    try {
+      await _files?.abortReceive(receive.session, removePartial: false);
+    } on Object {
+      // Shutting down; the partial file is harmless in the temp folder.
+    }
+  }
+
   Future<void> initialize() async {
     if (_initializing || _ready || _disposed) return;
     _initializing = true;
@@ -223,6 +296,11 @@ class EcosystemController extends ChangeNotifier {
         directory: storageDirectory,
       );
       _repository = repository;
+      if (!kIsWeb) {
+        _files = await FileTransferService.open(
+          storageDirectory: storageDirectory,
+        );
+      }
 
       final LocalIdentity identity = kIsWeb
           ? await IdentityService.loadOrCreateInMemory(secrets: secretStore)
@@ -268,6 +346,9 @@ class EcosystemController extends ChangeNotifier {
         }
       }
 
+      if (!kIsWeb && Platform.isAndroid) {
+        await _listenForIncomingShares();
+      }
       _invitationTimer = Timer.periodic(
         const Duration(seconds: 45),
         (_) => _pruneExpiredInvitations(),
@@ -463,10 +544,12 @@ class EcosystemController extends ChangeNotifier {
       case MeshPeerConnected(:final EcosystemDevice device):
         _peers[device.id] = device.copyWith(lastSeen: DateTime.now());
         final EcosystemDevice connected = _peers[device.id]!;
+        _peerFiles[device.id] = {};
         unawaited(_repository?.upsertKnownDevice(connected));
         unawaited(_syncWithPeer(device.id));
         _notify();
-      case MeshPeerDisconnected():
+      case MeshPeerDisconnected(:final String deviceId):
+        _onPeerDisconnected(deviceId);
         _notify();
       case MeshScanChanged(:final bool scanning):
         if (_scanning == scanning) return;
@@ -904,6 +987,1070 @@ class EcosystemController extends ChangeNotifier {
     _notify();
   }
 
+  // ------------------------------------------------------------ file sharing
+
+  static String _fileKey(String ecosystemId, String fileId) =>
+      '$ecosystemId|$fileId';
+  static String _serveKey(String peerId, String ecosystemId, String fileId) =>
+      '$peerId|$ecosystemId|$fileId';
+
+  static String _friendlyError(Object error) {
+    if (error is FileTransferException) return error.message;
+    if (error is TimeoutException) {
+      return 'The other device did not answer in time.';
+    }
+    if (error is FileSystemException) {
+      return 'Could not access the file: ${error.message}';
+    }
+    return error.toString();
+  }
+
+  FileAttachment? _findAttachment(String ecosystemId, String fileId) {
+    for (final ChatMessage message
+        in _messages[ecosystemId] ?? const <ChatMessage>[]) {
+      if (message.kind == MessageKind.file &&
+          message.attachment?.fileId == fileId) {
+        return message.attachment;
+      }
+    }
+    return null;
+  }
+
+  void _failDownload(String ecosystemId, String fileId, String message) {
+    final String key = _fileKey(ecosystemId, fileId);
+    _downloads[key] = DownloadState(
+      ecosystemId: ecosystemId,
+      fileId: fileId,
+      phase: DownloadPhase.failed,
+      error: message,
+    );
+    _notice = message;
+    _notify();
+  }
+
+  void dismissUpload(String uploadId) {
+    if (_uploads.remove(uploadId) != null) {
+      _uploadNotifyAt.remove(uploadId);
+      _notify();
+    }
+  }
+
+  /// Copies [path] into the selected ecosystem and posts an attachment message
+  /// in its Amethyst Table. Used by desktop drag-and-drop and by Android's
+  /// share-sheet flow after the user picks an ecosystem.
+  Future<bool> shareFile(
+    String ecosystemId,
+    String path, {
+    String? displayName,
+    String? mimeType,
+  }) async {
+    final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+    final FileTransferService? files = _files;
+    if (ecosystem == null || files == null || !ecosystem.contains(deviceId)) {
+      _notice = 'Join this ecosystem before sharing files in it.';
+      _notify();
+      return false;
+    }
+    final File source = File(path);
+    if (!await source.exists()) {
+      _notice = 'The selected file no longer exists.';
+      _notify();
+      return false;
+    }
+    final String name = sanitizeFileName(
+      displayName ?? source.uri.pathSegments.last,
+    );
+    final int totalBytes;
+    try {
+      totalBytes = await source.length();
+    } on FileSystemException catch (error) {
+      _notice = 'Could not read $name: ${error.message}';
+      _notify();
+      return false;
+    }
+    if (totalBytes > FileLimits.maxFileBytes) {
+      _notice = 'This file is too large to share (limit 1 GiB).';
+      _notify();
+      return false;
+    }
+    final String uploadId = 'upload_${Wire.randomNonce(8)}';
+    _uploads[uploadId] = FileUploadState(
+      id: uploadId,
+      name: name,
+      totalBytes: totalBytes,
+      copiedBytes: 0,
+    );
+    _notify();
+    try {
+      final StoredFile stored = await files.importFile(
+        ecosystemId: ecosystemId,
+        source: source,
+        displayName: name,
+        mimeType: mimeType ?? guessMimeType(name),
+        onProgress: (int copied) {
+          final FileUploadState? current = _uploads[uploadId];
+          if (current == null) return;
+          final DateTime now = DateTime.now();
+          final DateTime? last = _uploadNotifyAt[uploadId];
+          if (copied - current.copiedBytes < 128 * 1024 &&
+              last != null &&
+              now.difference(last) < const Duration(milliseconds: 150)) {
+            return;
+          }
+          _uploads[uploadId] = current.copyWith(copiedBytes: copied);
+          _uploadNotifyAt[uploadId] = now;
+          _notify();
+        },
+      );
+      final FileUploadState? current = _uploads[uploadId];
+      if (current != null) {
+        _uploads[uploadId] = current.copyWith(
+          copiedBytes: totalBytes,
+          done: true,
+        );
+      }
+      _notify();
+      await _commitSharedFile(ecosystemId, stored);
+      unawaited(_removeUploadLater(uploadId));
+      _notice = '$name was shared in ${ecosystem.name}.';
+      _notify();
+      return true;
+    } on Object catch (error) {
+      final String message = _friendlyError(error);
+      final FileUploadState? current = _uploads[uploadId];
+      if (current != null) {
+        _uploads[uploadId] = current.copyWith(error: message);
+      }
+      _notice = 'Could not share $name: $message';
+      _notify();
+      return false;
+    }
+  }
+
+  Future<void> _removeUploadLater(String uploadId) async {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    if (_uploads.remove(uploadId) != null) {
+      _uploadNotifyAt.remove(uploadId);
+      _notify();
+    }
+  }
+
+  Future<void> _commitSharedFile(String ecosystemId, StoredFile stored) async {
+    final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+    if (ecosystem == null || !ecosystem.contains(deviceId)) return;
+    await _ensureIndex(ecosystemId);
+    final FileAttachment attachment = stored.toAttachment(deviceId);
+    final ChatMessage message = ChatMessage(
+      id: 'msg_${Wire.randomNonce(10)}',
+      ecosystemId: ecosystemId,
+      senderId: deviceId,
+      senderName: deviceName,
+      createdAt: DateTime.now(),
+      body: stored.name,
+      kind: MessageKind.file,
+      attachment: attachment,
+      status: MessageStatus.queued,
+      mine: true,
+      seq: _nextSequence(ecosystemId, deviceId),
+      protocolVersion: Wire.version,
+    );
+    await _repository?.appendMessage(message);
+    _knownIds.putIfAbsent(ecosystemId, () => <String>{}).add(message.id);
+    _seqOwners
+            .putIfAbsent(ecosystemId, () => <String, Map<int, String>>{})
+            .putIfAbsent(deviceId, () => <int, String>{})[message.seq] =
+        message.id;
+    _messages.putIfAbsent(ecosystemId, () => <ChatMessage>[]).add(message);
+    _unread[ecosystemId] = 0;
+    _notify();
+
+    final List<String> recipients = [
+      for (final EcosystemMember member in ecosystem.members)
+        if (member.deviceId != deviceId) member.deviceId,
+    ];
+    final List<String> reached =
+        await _mesh?.broadcast(recipients, 'msg', _messageBody(message)) ??
+        const [];
+    await _setStatus(
+      ecosystemId,
+      message.id,
+      recipients.isEmpty || reached.isNotEmpty
+          ? MessageStatus.sent
+          : MessageStatus.queued,
+    );
+    await _announceFileToEcosystem(ecosystemId);
+  }
+
+  // ------------------------------------------------------ availability sync
+
+  Future<void> _sendFileHaveTo(String peerId) async {
+    final LanMesh? mesh = _mesh;
+    final FileTransferService? files = _files;
+    if (mesh == null || files == null) return;
+    final Map<String, Object?> shareMap = {};
+    for (final Ecosystem ecosystem in _ecosystems.values) {
+      if (!ecosystem.contains(deviceId) || !ecosystem.contains(peerId)) {
+        continue;
+      }
+      final List<String> ids = files.sharedFileIds(ecosystem.id);
+      if (ids.isNotEmpty) shareMap[ecosystem.id] = ids;
+    }
+    if (shareMap.isEmpty) return;
+    await mesh.send(peerId, 'fileHave', {'files': shareMap});
+  }
+
+  Future<void> _announceFileToEcosystem(String ecosystemId) async {
+    final LanMesh? mesh = _mesh;
+    final FileTransferService? files = _files;
+    final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+    if (mesh == null || files == null || ecosystem == null) return;
+    final List<String> ids = files.sharedFileIds(ecosystemId);
+    if (ids.isEmpty) return;
+    final List<String> recipients = [
+      for (final EcosystemMember member in ecosystem.members)
+        if (member.deviceId != deviceId) member.deviceId,
+    ];
+    if (recipients.isEmpty) return;
+    await mesh.broadcast(recipients, 'fileHave', {
+      'files': {ecosystemId: ids},
+    });
+  }
+
+  void _onFileHave(String fromDeviceId, IncomingFrame frame) {
+    final Object? raw = frame.body['files'];
+    if (raw is! Map) return;
+    final Map<String, Set<String>> next = {};
+    for (final MapEntry<Object?, Object?> entry in raw.entries) {
+      final Object? ecosystemId = entry.key;
+      final Object? value = entry.value;
+      if (ecosystemId is! String || value is! List) continue;
+      final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+      if (ecosystem == null ||
+          !ecosystem.contains(deviceId) ||
+          !ecosystem.contains(fromDeviceId)) {
+        continue;
+      }
+      next[ecosystemId] = {
+        for (final Object? item in value)
+          if (item is String && FileLimits.isFileId(item)) item,
+      };
+    }
+    if (next.isEmpty) return;
+    final Map<String, Set<String>> known = _peerFiles.putIfAbsent(
+      fromDeviceId,
+      () => <String, Set<String>>{},
+    );
+    for (final MapEntry<String, Set<String>> entry in next.entries) {
+      known[entry.key] = entry.value;
+    }
+  }
+
+  // --------------------------------------------------------- outbound files
+
+  void _onFileReq(String fromDeviceId, IncomingFrame frame) {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    if (ecosystemId == null || fileId == null) return;
+    if (!FileLimits.isEcosystemId(ecosystemId) ||
+        !FileLimits.isFileId(fileId)) {
+      return;
+    }
+    final int fromOffset = frame.integer('fromOffset') ?? 0;
+    final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+    final FileTransferService? files = _files;
+    // Only accepted members of this one ecosystem can request its files.
+    if (ecosystem == null ||
+        files == null ||
+        !ecosystem.contains(deviceId) ||
+        !ecosystem.contains(fromDeviceId)) {
+      return;
+    }
+    final String key = _serveKey(fromDeviceId, ecosystemId, fileId);
+    if (_serves.containsKey(key) || _pendingServeKeys.contains(key)) return;
+    final File? file = files.localSharedFile(ecosystemId, fileId);
+    if (file == null) {
+      unawaited(
+        _sendFileError(
+          fromDeviceId,
+          ecosystemId,
+          fileId,
+          'This member does not have a copy of this file.',
+          code: 'unavailable',
+        ),
+      );
+      return;
+    }
+    if (fromOffset < 0 || fromOffset > FileLimits.maxFileBytes) {
+      unawaited(
+        _sendFileError(
+          fromDeviceId,
+          ecosystemId,
+          fileId,
+          'Invalid resume position.',
+          code: 'invalid',
+        ),
+      );
+      return;
+    }
+    _pendingServeKeys.add(key);
+    unawaited(
+      _prepareServe(key, fromDeviceId, ecosystemId, fileId, file, fromOffset),
+    );
+  }
+
+  Future<void> _sendFileError(
+    String peerId,
+    String ecosystemId,
+    String fileId,
+    String message, {
+    String code = 'failed',
+  }) async {
+    await _mesh?.send(peerId, 'fileError', {
+      'ecosystemId': ecosystemId,
+      'fileId': fileId,
+      'code': code,
+      'message': message,
+    });
+  }
+
+  Future<void> _prepareServe(
+    String key,
+    String peerId,
+    String ecosystemId,
+    String fileId,
+    File file,
+    int fromOffset,
+  ) async {
+    final FileTransferService? files = _files;
+    try {
+      if (files == null) return;
+      final int size = await file.length();
+      if (fromOffset > size) {
+        await _sendFileError(
+          peerId,
+          ecosystemId,
+          fileId,
+          'The resume point is past the end of the file.',
+          code: 'invalid',
+        );
+        return;
+      }
+      final String sha256 = await files.sha256File(file);
+      final _ServeTransfer serve = _ServeTransfer(
+        key: key,
+        peerId: peerId,
+        ecosystemId: ecosystemId,
+        fileId: fileId,
+        file: file,
+        offset: fromOffset,
+        size: size,
+        sha256: sha256,
+      );
+      _serves[key] = serve;
+      final bool sent =
+          await _mesh?.send(peerId, 'fileStart', {
+            'ecosystemId': ecosystemId,
+            'fileId': fileId,
+            'size': size,
+            'sha256': sha256,
+            'offset': fromOffset,
+          }) ??
+          false;
+      if (!sent) {
+        if (identical(_serves[key], serve)) _serves.remove(key);
+        return;
+      }
+      unawaited(_runServe(serve));
+    } on Object catch (error) {
+      final _ServeTransfer? active = _serves.remove(key);
+      active?.cancel();
+      await _sendFileError(peerId, ecosystemId, fileId, _friendlyError(error));
+    } finally {
+      _pendingServeKeys.remove(key);
+    }
+  }
+
+  Future<void> _runServe(_ServeTransfer serve) async {
+    final bool ready = await serve.ready.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () => false,
+    );
+    if (!ready || serve.cancelled || !isConnected(serve.peerId)) {
+      if (identical(_serves[serve.key], serve)) _serves.remove(serve.key);
+      return;
+    }
+    RandomAccessFile? reader;
+    try {
+      reader = await serve.file.open(mode: FileMode.read);
+      int offset = serve.offset;
+      while (offset < serve.size) {
+        if (serve.cancelled || !isConnected(serve.peerId)) return;
+        await reader.setPosition(offset);
+        final int remaining = serve.size - offset;
+        final List<int> chunk = await reader.read(
+          remaining < FileLimits.chunkBytes ? remaining : FileLimits.chunkBytes,
+        );
+        if (chunk.isEmpty) {
+          throw const FileTransferException(
+            'The shared file could not be read from this device.',
+          );
+        }
+        final int nextOffset = offset + chunk.length;
+        // Register the acknowledgement waiter before sending, so an answer
+        // that arrives quickly cannot be missed.
+        final Future<int> ackFuture = serve.waitForAck(
+          nextOffset,
+          const Duration(seconds: 30),
+        );
+        final bool sent =
+            await _mesh?.send(serve.peerId, 'fileChunk', {
+              'ecosystemId': serve.ecosystemId,
+              'fileId': serve.fileId,
+              'offset': offset,
+              'data': base64Encode(chunk),
+            }) ??
+            false;
+        if (!sent) {
+          throw const FileTransferException('The connection closed.');
+        }
+        final int acked = await ackFuture;
+        if (serve.cancelled) return;
+        if (acked != nextOffset) {
+          throw const FileTransferException(
+            'The other device did not confirm the file data.',
+          );
+        }
+        offset = nextOffset;
+      }
+      await _mesh?.send(serve.peerId, 'fileEnd', {
+        'ecosystemId': serve.ecosystemId,
+        'fileId': serve.fileId,
+        'sha256': serve.sha256,
+      });
+    } on Object catch (error) {
+      if (!serve.cancelled) {
+        await _sendFileError(
+          serve.peerId,
+          serve.ecosystemId,
+          serve.fileId,
+          _friendlyError(error),
+        );
+      }
+    } finally {
+      try {
+        await reader?.close();
+      } on Object {
+        // Already closed.
+      }
+      if (identical(_serves[serve.key], serve)) _serves.remove(serve.key);
+    }
+  }
+
+  void _onFileReady(String fromDeviceId, IncomingFrame frame) {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    if (ecosystemId == null || fileId == null) return;
+    final _ServeTransfer? serve =
+        _serves[_serveKey(fromDeviceId, ecosystemId, fileId)];
+    if (serve != null && serve.peerId == fromDeviceId) {
+      serve.completeReady(true);
+    }
+  }
+
+  void _onFileAck(String fromDeviceId, IncomingFrame frame) {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    final int? offset = frame.integer('offset');
+    if (ecosystemId == null || fileId == null || offset == null) return;
+    final _ServeTransfer? serve =
+        _serves[_serveKey(fromDeviceId, ecosystemId, fileId)];
+    if (serve != null && serve.expectedAck == offset) {
+      serve.completeAck(offset);
+    }
+  }
+
+  void _onFileDone(String fromDeviceId, IncomingFrame frame) {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    if (ecosystemId == null || fileId == null) return;
+    final String key = _serveKey(fromDeviceId, ecosystemId, fileId);
+    _serves.remove(key)?.cancel();
+  }
+
+  void _onFileCancel(String fromDeviceId, IncomingFrame frame) {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    if (ecosystemId == null || fileId == null) return;
+    final _ServeTransfer? serve =
+        _serves[_serveKey(fromDeviceId, ecosystemId, fileId)];
+    if (serve != null) {
+      serve.cancel();
+      _serves.remove(serve.key);
+    }
+    final _ReceiveTransfer? receive = _receives[_fileKey(ecosystemId, fileId)];
+    if (receive != null && receive.providerId == fromDeviceId) {
+      unawaited(
+        _failActiveReceive(receive, 'The other device cancelled the transfer.'),
+      );
+    }
+  }
+
+  Future<void> _onFileError(String fromDeviceId, IncomingFrame frame) async {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    if (ecosystemId == null || fileId == null) return;
+    final String message =
+        frame.string('message') ??
+        'The other device could not transfer the file.';
+    final String key = _fileKey(ecosystemId, fileId);
+    final _StartWaiter? waiter = _startWaiters[key];
+    if (waiter != null && waiter.peerId == fromDeviceId) {
+      if (!waiter.completer.isCompleted) {
+        waiter.completer.completeError(FileTransferException(message));
+      }
+      return;
+    }
+    final _ReceiveTransfer? receive = _receives[key];
+    if (receive != null && receive.providerId == fromDeviceId) {
+      await _failActiveReceive(receive, message);
+      return;
+    }
+    _onFileCancel(fromDeviceId, frame);
+  }
+
+  // ---------------------------------------------------------- inbound files
+
+  Future<Map<String, Object?>?> _requestFileStart(
+    String peerId,
+    String ecosystemId,
+    FileAttachment attachment,
+    int fromOffset,
+  ) async {
+    final LanMesh? mesh = _mesh;
+    if (mesh == null) return null;
+    final String key = _fileKey(ecosystemId, attachment.fileId);
+    final _StartWaiter waiter = _StartWaiter(peerId);
+    _startWaiters[key] = waiter;
+    try {
+      final bool sent = await mesh.send(peerId, 'fileReq', {
+        'ecosystemId': ecosystemId,
+        'fileId': attachment.fileId,
+        'fromOffset': fromOffset,
+        'expectedSize': attachment.size,
+        'expectedSha256': attachment.sha256,
+      });
+      if (!sent) return null;
+      return await waiter.completer.future.timeout(const Duration(seconds: 10));
+    } on TimeoutException {
+      return null;
+    } finally {
+      if (identical(_startWaiters[key], waiter)) _startWaiters.remove(key);
+    }
+  }
+
+  void _onFileStart(String fromDeviceId, IncomingFrame frame) {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    if (ecosystemId == null || fileId == null) return;
+    final _StartWaiter? waiter = _startWaiters[_fileKey(ecosystemId, fileId)];
+    if (waiter == null || waiter.peerId != fromDeviceId) return;
+    if (!waiter.completer.isCompleted) {
+      waiter.completer.complete(Map<String, Object?>.from(frame.body));
+    }
+  }
+
+  int _providerPriority(
+    String peerId,
+    String ecosystemId,
+    FileAttachment attachment,
+  ) {
+    int score = 0;
+    if (_peerFiles[peerId]?[ecosystemId]?.contains(attachment.fileId) == true) {
+      score += 2;
+    }
+    if (attachment.ownerDeviceId == peerId) score += 1;
+    return score;
+  }
+
+  /// Downloads one attachment from a reachable member of its ecosystem.
+  ///
+  /// The file metadata is looked up inside [ecosystemId] only, a partial
+  /// download resumes from its last confirmed byte, and another connected
+  /// member is tried when the first one cannot provide the file.
+  Future<bool> downloadFile(String ecosystemId, String fileId) async {
+    final FileTransferService? files = _files;
+    final LanMesh? mesh = _mesh;
+    final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+    if (files == null ||
+        mesh == null ||
+        ecosystem == null ||
+        !ecosystem.contains(deviceId) ||
+        !FileLimits.isFileId(fileId)) {
+      return false;
+    }
+    final String key = _fileKey(ecosystemId, fileId);
+    if (_receives.containsKey(key) ||
+        _downloads[key]?.phase == DownloadPhase.downloading) {
+      return false;
+    }
+    final FileAttachment? attachment = _findAttachment(ecosystemId, fileId);
+    if (files.hasSharedFile(ecosystemId, fileId)) {
+      _downloads[key] = DownloadState(
+        ecosystemId: ecosystemId,
+        fileId: fileId,
+        phase: DownloadPhase.completed,
+        receivedBytes: attachment?.size ?? 0,
+        totalBytes: attachment?.size ?? 0,
+        savedPath: _downloads[key]?.savedPath,
+      );
+      _notify();
+      return true;
+    }
+    if (attachment == null) {
+      _failDownload(
+        ecosystemId,
+        fileId,
+        'This attachment does not belong to the selected ecosystem.',
+      );
+      return false;
+    }
+    final List<String> candidates =
+        [
+          for (final EcosystemMember member in ecosystem.members)
+            if (member.deviceId != deviceId && isConnected(member.deviceId))
+              member.deviceId,
+        ]..sort((String a, String b) {
+          return _providerPriority(
+            b,
+            ecosystemId,
+            attachment,
+          ).compareTo(_providerPriority(a, ecosystemId, attachment));
+        });
+    if (candidates.isEmpty) {
+      _failDownload(
+        ecosystemId,
+        fileId,
+        'No other member is connected. Connect a member that has the file, then try again.',
+      );
+      return false;
+    }
+    final int offset = files.partialLength(ecosystemId, fileId);
+    _downloads[key] = DownloadState(
+      ecosystemId: ecosystemId,
+      fileId: fileId,
+      phase: DownloadPhase.downloading,
+      receivedBytes: offset,
+      totalBytes: attachment.size,
+    );
+    _notify();
+    String? lastError;
+    for (final String peerId in candidates) {
+      if (!isConnected(peerId)) continue;
+      try {
+        final Map<String, Object?>? start = await _requestFileStart(
+          peerId,
+          ecosystemId,
+          attachment,
+          offset,
+        );
+        if (start == null) {
+          lastError ??= 'The connected member did not answer.';
+          continue;
+        }
+        final int? size = (start['size'] as num?)?.toInt();
+        final String? sha256 = start['sha256'] as String?;
+        final int? startOffset = (start['offset'] as num?)?.toInt();
+        if (size != attachment.size ||
+            sha256 != attachment.sha256 ||
+            startOffset == null) {
+          await mesh.send(peerId, 'fileCancel', {
+            'ecosystemId': ecosystemId,
+            'fileId': fileId,
+          });
+          lastError = 'A member offered a different copy of the file.';
+          continue;
+        }
+        int useOffset = startOffset;
+        if (useOffset != offset) {
+          if (useOffset == 0) {
+            await files.discardPartial(ecosystemId, fileId);
+          } else {
+            await mesh.send(peerId, 'fileCancel', {
+              'ecosystemId': ecosystemId,
+              'fileId': fileId,
+            });
+            lastError = 'The member could not resume the partial download.';
+            continue;
+          }
+        }
+        final ReceiveSession session = await files.beginReceive(
+          ecosystemId: ecosystemId,
+          attachment: attachment,
+          offset: useOffset,
+        );
+        _receives[key] = _ReceiveTransfer(
+          ecosystemId: ecosystemId,
+          fileId: fileId,
+          key: key,
+          providerId: peerId,
+          attachment: attachment,
+          session: session,
+          lastNotified: DateTime.now(),
+        );
+        _downloads[key] = DownloadState(
+          ecosystemId: ecosystemId,
+          fileId: fileId,
+          phase: DownloadPhase.downloading,
+          receivedBytes: useOffset,
+          totalBytes: attachment.size,
+        );
+        _notify();
+        await mesh.send(peerId, 'fileReady', {
+          'ecosystemId': ecosystemId,
+          'fileId': fileId,
+          'offset': useOffset,
+        });
+        return true;
+      } on Object catch (error) {
+        lastError = _friendlyError(error);
+        await mesh.send(peerId, 'fileCancel', {
+          'ecosystemId': ecosystemId,
+          'fileId': fileId,
+        });
+      }
+    }
+    _failDownload(
+      ecosystemId,
+      fileId,
+      lastError ?? 'No connected member has a copy of this file.',
+    );
+    return false;
+  }
+
+  Future<void> _onFileChunk(String fromDeviceId, IncomingFrame frame) async {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    final int? offset = frame.integer('offset');
+    final String? data = frame.string('data');
+    if (ecosystemId == null || fileId == null) return;
+    final String key = _fileKey(ecosystemId, fileId);
+    final _ReceiveTransfer? receive = _receives[key];
+    if (receive == null ||
+        receive.providerId != fromDeviceId ||
+        receive.ecosystemId != ecosystemId ||
+        receive.fileId != fileId) {
+      return;
+    }
+    final FileTransferService? files = _files;
+    if (files == null || offset == null || data == null) {
+      await _failActiveReceive(
+        receive,
+        'The sender sent invalid file data.',
+        notifyPeer: true,
+        removePartial: true,
+      );
+      return;
+    }
+    try {
+      final Uint8List bytes = base64Decode(data);
+      if (bytes.length > FileLimits.chunkBytes) {
+        throw const FileTransferException('The sender sent too much data.');
+      }
+      await files.writeChunk(receive.session, offset, bytes);
+    } on Object catch (error) {
+      await _failActiveReceive(
+        receive,
+        _friendlyError(error),
+        notifyPeer: true,
+        removePartial: true,
+      );
+      return;
+    }
+    final DownloadState current =
+        _downloads[key] ??
+        DownloadState(
+          ecosystemId: ecosystemId,
+          fileId: fileId,
+          phase: DownloadPhase.downloading,
+          totalBytes: receive.attachment.size,
+        );
+    _downloads[key] = current.copyWith(
+      phase: DownloadPhase.downloading,
+      receivedBytes: receive.session.written,
+      totalBytes: receive.attachment.size,
+    );
+    final DateTime now = DateTime.now();
+    if (now.difference(receive.lastNotified) >=
+            const Duration(milliseconds: 120) ||
+        receive.session.written >= receive.session.expectedSize) {
+      receive.lastNotified = now;
+      _notify();
+    }
+    await _mesh?.send(fromDeviceId, 'fileAck', {
+      'ecosystemId': ecosystemId,
+      'fileId': fileId,
+      'offset': receive.session.written,
+    });
+  }
+
+  Future<void> _onFileEnd(String fromDeviceId, IncomingFrame frame) async {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final String? fileId = frame.string('fileId');
+    if (ecosystemId == null || fileId == null) return;
+    final String key = _fileKey(ecosystemId, fileId);
+    final _ReceiveTransfer? receive = _receives[key];
+    if (receive == null ||
+        receive.providerId != fromDeviceId ||
+        receive.ecosystemId != ecosystemId ||
+        receive.fileId != fileId) {
+      return;
+    }
+    final FileTransferService? files = _files;
+    if (files == null || frame.string('sha256') != receive.attachment.sha256) {
+      await _failActiveReceive(
+        receive,
+        'The received file did not match its metadata.',
+        notifyPeer: true,
+        removePartial: true,
+      );
+      return;
+    }
+    _receives.remove(key);
+    try {
+      final StoredFile stored = await files.finishReceive(
+        receive.session,
+        name: receive.attachment.name,
+        mimeType: receive.attachment.mimeType,
+      );
+      final File saved = await files.exportDownload(
+        ecosystemId: ecosystemId,
+        fileName: stored.name,
+        source: stored.file,
+      );
+      _downloads[key] = DownloadState(
+        ecosystemId: ecosystemId,
+        fileId: fileId,
+        phase: DownloadPhase.completed,
+        receivedBytes: stored.size,
+        totalBytes: stored.size,
+        savedPath: saved.path,
+      );
+      _notice = '${stored.name} was saved to ${saved.path}';
+      _notify();
+      await _mesh?.send(fromDeviceId, 'fileDone', {
+        'ecosystemId': ecosystemId,
+        'fileId': fileId,
+      });
+      await _announceFileToEcosystem(ecosystemId);
+    } on Object catch (error) {
+      _downloads[key] = DownloadState(
+        ecosystemId: ecosystemId,
+        fileId: fileId,
+        phase: DownloadPhase.failed,
+        receivedBytes: receive.session.written,
+        totalBytes: receive.attachment.size,
+        error: _friendlyError(error),
+      );
+      _notice = _friendlyError(error);
+      _notify();
+      await _sendFileError(
+        fromDeviceId,
+        ecosystemId,
+        fileId,
+        'The file could not be saved on the receiving device.',
+      );
+    }
+  }
+
+  Future<void> _failActiveReceive(
+    _ReceiveTransfer receive,
+    String message, {
+    bool notifyPeer = false,
+    bool removePartial = false,
+  }) async {
+    if (!identical(_receives[receive.key], receive)) return;
+    _receives.remove(receive.key);
+    try {
+      await _files?.abortReceive(receive.session, removePartial: removePartial);
+    } on Object {
+      // The partial file was already removed or is locked.
+    }
+    if (notifyPeer) {
+      await _sendFileError(
+        receive.providerId,
+        receive.ecosystemId,
+        receive.fileId,
+        message,
+      );
+    }
+    _downloads[receive.key] = DownloadState(
+      ecosystemId: receive.ecosystemId,
+      fileId: receive.fileId,
+      phase: DownloadPhase.failed,
+      receivedBytes: receive.session.written,
+      totalBytes: receive.attachment.size,
+      error: message,
+    );
+    _notice = message;
+    _notify();
+  }
+
+  /// Cancels an active download and removes its incomplete temporary file.
+  Future<void> cancelDownload(String ecosystemId, String fileId) async {
+    final String key = _fileKey(ecosystemId, fileId);
+    final _ReceiveTransfer? receive = _receives.remove(key);
+    if (receive == null) return;
+    try {
+      await _files?.abortReceive(receive.session, removePartial: true);
+    } on Object {
+      // Best effort on the temporary file.
+    }
+    await _mesh?.send(receive.providerId, 'fileCancel', {
+      'ecosystemId': ecosystemId,
+      'fileId': fileId,
+    });
+    _downloads[key] = DownloadState(
+      ecosystemId: ecosystemId,
+      fileId: fileId,
+      phase: DownloadPhase.failed,
+      receivedBytes: 0,
+      totalBytes: receive.attachment.size,
+      error: 'Download cancelled.',
+    );
+    _notify();
+  }
+
+  void _onPeerDisconnected(String peerId) {
+    _peerFiles.remove(peerId);
+    final List<String> serveKeys = [
+      for (final _ServeTransfer serve in _serves.values)
+        if (serve.peerId == peerId) serve.key,
+    ];
+    for (final String key in serveKeys) {
+      final _ServeTransfer? serve = _serves.remove(key);
+      serve?.cancel();
+    }
+    final List<_ReceiveTransfer> receives = [
+      for (final _ReceiveTransfer receive in _receives.values)
+        if (receive.providerId == peerId) receive,
+    ];
+    for (final _ReceiveTransfer receive in receives) {
+      _receives.remove(receive.key);
+      unawaited(_abortReceiveOnDisconnect(receive));
+    }
+    for (final _StartWaiter waiter in _startWaiters.values) {
+      if (waiter.peerId == peerId && !waiter.completer.isCompleted) {
+        waiter.completer.complete(null);
+      }
+    }
+  }
+
+  Future<void> _abortReceiveOnDisconnect(_ReceiveTransfer receive) async {
+    try {
+      // Keep the verified part of the file so a retry can resume it.
+      await _files?.abortReceive(receive.session, removePartial: false);
+    } on Object {
+      // The temp file is cleaned up by the next transfer or cancellation.
+    }
+    _downloads[receive.key] = DownloadState(
+      ecosystemId: receive.ecosystemId,
+      fileId: receive.fileId,
+      phase: DownloadPhase.failed,
+      receivedBytes: receive.session.written,
+      totalBytes: receive.attachment.size,
+      error: 'The other device disconnected. Reconnect, then retry to resume the download.',
+    );
+    _notify();
+  }
+
+  // ------------------------------------------------------- Android sharing
+
+  Future<void> _listenForIncomingShares() async {
+    if (!_incomingShareListener) {
+      IncomingShareService.listen(_addIncomingShares);
+      _incomingShareListener = true;
+    }
+    final List<IncomingShareFile> pending =
+        await IncomingShareService.consumePending();
+    if (pending.isNotEmpty) _addIncomingShares(pending);
+  }
+
+  void _addIncomingShares(List<IncomingShareFile> files) {
+    if (_disposed) return;
+    bool changed = false;
+    for (final IncomingShareFile file in files) {
+      if (_pendingShares.any(
+        (IncomingShareFile item) => item.path == file.path,
+      )) {
+        continue;
+      }
+      _pendingShares.add(file);
+      changed = true;
+    }
+    if (changed) _notify();
+  }
+
+  /// Shares the files received from Android into the chosen ecosystem, then
+  /// removes the temporary copies made by the native share receiver.
+  Future<bool> shareIncomingFilesTo(String ecosystemId) async {
+    final List<IncomingShareFile> files = List<IncomingShareFile>.of(
+      _pendingShares,
+    );
+    if (files.isEmpty) return false;
+    final List<IncomingShareFile> failed = [];
+    for (final IncomingShareFile file in files) {
+      final bool shared = await shareFile(
+        ecosystemId,
+        file.path,
+        displayName: file.name,
+        mimeType: file.mimeType,
+      );
+      if (shared) {
+        try {
+          final File copied = File(file.path);
+          if (await copied.exists()) await copied.delete();
+        } on FileSystemException {
+          // Cache cleanup is best effort.
+        }
+      } else {
+        failed.add(file);
+      }
+    }
+    // Remove the entries handled by this call; failed files stay for a retry
+    // and files that arrived meanwhile are untouched.
+    _pendingShares.removeWhere((IncomingShareFile item) {
+      final bool processed = files.any(
+        (IncomingShareFile file) => file.path == item.path,
+      );
+      final bool stayed = failed.any(
+        (IncomingShareFile file) => file.path == item.path,
+      );
+      return processed && !stayed;
+    });
+    if (failed.isNotEmpty) {
+      _notice = '${failed.length} file(s) could not be shared.';
+    }
+    _notify();
+    return failed.isEmpty;
+  }
+
+  /// Drops pending shared files without posting them in any ecosystem.
+  void dismissIncomingShares() {
+    final List<IncomingShareFile> files = List<IncomingShareFile>.of(
+      _pendingShares,
+    );
+    _pendingShares.clear();
+    _notify();
+    for (final IncomingShareFile file in files) {
+      try {
+        final File copied = File(file.path);
+        if (copied.existsSync()) copied.deleteSync();
+      } on FileSystemException {
+        // Cache cleanup is best effort.
+      }
+    }
+  }
+
   // ----------------------------------------------------------- peer syncing
 
   Future<void> _syncWithPeer(String peerId) async {
@@ -929,6 +2076,7 @@ class EcosystemController extends ChangeNotifier {
       }
     }
 
+    await _sendFileHaveTo(peerId);
     await _sendSyncState(peerId);
   }
 
@@ -1040,6 +2188,26 @@ class EcosystemController extends ChangeNotifier {
           await _onAck(fromDeviceId, frame);
         case 'syncState':
           await _onSyncState(fromDeviceId, frame);
+        case 'fileHave':
+          _onFileHave(fromDeviceId, frame);
+        case 'fileReq':
+          _onFileReq(fromDeviceId, frame);
+        case 'fileStart':
+          _onFileStart(fromDeviceId, frame);
+        case 'fileReady':
+          _onFileReady(fromDeviceId, frame);
+        case 'fileAck':
+          _onFileAck(fromDeviceId, frame);
+        case 'fileDone':
+          _onFileDone(fromDeviceId, frame);
+        case 'fileChunk':
+          await _onFileChunk(fromDeviceId, frame);
+        case 'fileEnd':
+          await _onFileEnd(fromDeviceId, frame);
+        case 'fileCancel':
+          _onFileCancel(fromDeviceId, frame);
+        case 'fileError':
+          await _onFileError(fromDeviceId, frame);
         default:
           return;
       }
@@ -1323,8 +2491,7 @@ class EcosystemController extends ChangeNotifier {
   Future<void> _onMessage(String fromDeviceId, IncomingFrame frame) async {
     final String? messageId = frame.string('messageId');
     final String? ecosystemId = frame.string('ecosystemId');
-    final String? body = frame.string('body');
-    if (messageId == null || ecosystemId == null || body == null) return;
+    if (messageId == null || ecosystemId == null) return;
 
     // Reject unknown protocol versions and messages without a sequence number.
     final int protocolVersion = frame.integer('protocolVersion') ?? 1;
@@ -1341,6 +2508,25 @@ class EcosystemController extends ChangeNotifier {
     final String senderId = frame.string('senderId') ?? fromDeviceId;
     if (senderId != fromDeviceId) {
       if (senderId == deviceId || !ecosystem.contains(senderId)) return;
+    }
+
+    // Text messages are unchanged. File messages must carry valid attachment
+    // metadata; anything malformed is rejected before it is stored.
+    final String rawKind = frame.string('kind') ?? MessageKind.text.name;
+    final FileAttachment? attachment;
+    final String body;
+    if (rawKind == MessageKind.file.name) {
+      attachment = FileAttachment.tryParse(frame.objectMap('attachment'));
+      if (attachment == null) return;
+      body = attachment.name;
+    } else if (rawKind == MessageKind.text.name) {
+      final String? text = frame.string('body');
+      if (text == null) return;
+      attachment = null;
+      body = text;
+    } else {
+      // Unknown future message kinds are ignored, never stored as text.
+      return;
     }
 
     await _ensureIndex(ecosystemId);
@@ -1380,7 +2566,8 @@ class EcosystemController extends ChangeNotifier {
           frame.integer('sentAt') ?? DateTime.now().millisecondsSinceEpoch,
         ),
         body: body,
-        kind: MessageKind.text,
+        kind: attachment != null ? MessageKind.file : MessageKind.text,
+        attachment: attachment,
         status: MessageStatus.sent,
         seq: seq,
         protocolVersion: protocolVersion,
@@ -1506,6 +2693,7 @@ class EcosystemController extends ChangeNotifier {
     'senderId': message.senderId,
     'kind': message.kind.name,
     'body': message.body,
+    if (message.attachment != null) 'attachment': message.attachment!.toJson(),
     'sentAt': message.createdAt.millisecondsSinceEpoch,
     'senderName': message.senderName,
     'seq': message.seq,
@@ -1531,7 +2719,20 @@ class EcosystemController extends ChangeNotifier {
     _invitations.removeWhere(
       (Invitation invitation) => invitation.ecosystemId == ecosystemId,
     );
-    if (deleteHistory) await _repository?.deleteMessages(ecosystemId);
+    if (deleteHistory) {
+      await _repository?.deleteMessages(ecosystemId);
+      try {
+        await _files?.deleteEcosystemData(ecosystemId);
+      } on Object catch (error) {
+        _notice = 'Some shared files could not be removed: $error';
+      }
+    }
+    _downloads.removeWhere(
+      (_, DownloadState state) => state.ecosystemId == ecosystemId,
+    );
+    for (final Map<String, Set<String>> map in _peerFiles.values) {
+      map.remove(ecosystemId);
+    }
     _persist();
     _notify();
   }
@@ -1590,6 +2791,7 @@ class EcosystemController extends ChangeNotifier {
     _disposed = true;
     _invitationTimer?.cancel();
     _meshSubscription?.cancel();
+    _resetFileTransfers();
     unawaited(_mesh?.dispose());
     _mesh = null;
     final AppRepository? repository = _repository;
@@ -1624,5 +2826,90 @@ class EcosystemScope extends InheritedNotifier<EcosystemController> {
         .getInheritedWidgetOfExactType<EcosystemScope>();
     assert(scope?.notifier != null, 'No EcosystemScope above this widget.');
     return scope!.notifier!;
+  }
+}
+
+/// Waits for one `fileStart` reply from a specific provider.
+class _StartWaiter {
+  _StartWaiter(this.peerId);
+
+  final String peerId;
+  final Completer<Map<String, Object?>?> completer =
+      Completer<Map<String, Object?>?>();
+}
+
+/// One incoming file transfer on the receiving device.
+class _ReceiveTransfer {
+  _ReceiveTransfer({
+    required this.ecosystemId,
+    required this.fileId,
+    required this.key,
+    required this.providerId,
+    required this.attachment,
+    required this.session,
+    required this.lastNotified,
+  });
+
+  final String ecosystemId;
+  final String fileId;
+  final String key;
+  final String providerId;
+  final FileAttachment attachment;
+  final ReceiveSession session;
+  DateTime lastNotified;
+}
+
+/// One outgoing file stream on the sending device.
+class _ServeTransfer {
+  _ServeTransfer({
+    required this.key,
+    required this.peerId,
+    required this.ecosystemId,
+    required this.fileId,
+    required this.file,
+    required this.offset,
+    required this.size,
+    required this.sha256,
+  });
+
+  final String key;
+  final String peerId;
+  final String ecosystemId;
+  final String fileId;
+  final File file;
+  final int offset;
+  final int size;
+  final String sha256;
+
+  final Completer<bool> ready = Completer<bool>();
+  Completer<int>? _ack;
+  bool cancelled = false;
+  int expectedAck = 0;
+
+  void completeReady(bool value) {
+    if (!ready.isCompleted) ready.complete(value);
+  }
+
+  Future<int> waitForAck(int nextOffset, Duration timeout) async {
+    expectedAck = nextOffset;
+    final Completer<int> completer = Completer<int>();
+    _ack = completer;
+    try {
+      return await completer.future.timeout(timeout, onTimeout: () => -1);
+    } finally {
+      if (identical(_ack, completer)) _ack = null;
+    }
+  }
+
+  void completeAck(int offset) {
+    final Completer<int>? ack = _ack;
+    if (ack != null && !ack.isCompleted) ack.complete(offset);
+  }
+
+  void cancel() {
+    cancelled = true;
+    completeReady(false);
+    final Completer<int>? ack = _ack;
+    if (ack != null && !ack.isCompleted) ack.complete(-1);
   }
 }

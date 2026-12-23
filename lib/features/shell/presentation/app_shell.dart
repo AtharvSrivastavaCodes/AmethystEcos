@@ -10,6 +10,7 @@ import '../../../state/ecosystem_controller.dart';
 import '../../devices/presentation/devices_page.dart';
 import '../../ecosystems/presentation/ecosystem_navigation.dart';
 import '../../ecosystems/presentation/ecosystems_page.dart';
+import '../../ecosystems/presentation/share_target_sheet.dart';
 import '../../invitations/presentation/invitations_page.dart';
 import '../../settings/presentation/settings_page.dart';
 
@@ -48,6 +49,9 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int _index = 0;
+  EcosystemController? _controller;
+  bool _shareSheetOpen = false;
+  bool _shareSheetScheduled = false;
 
   @override
   void initState() {
@@ -59,6 +63,56 @@ class _AppShellState extends State<AppShell> {
       final String? last = controller.lastEcosystemId;
       if (last != null && controller.ecosystemById(last) != null) {
         openEcosystem(context, last);
+      }
+      _maybeShowShareSheet();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final EcosystemController controller = EcosystemScope.read(context);
+    if (!identical(controller, _controller)) {
+      _controller?.removeListener(_maybeShowShareSheet);
+      _controller = controller;
+      controller.addListener(_maybeShowShareSheet);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.removeListener(_maybeShowShareSheet);
+    super.dispose();
+  }
+
+  /// Android share-sheet files wait here until the user picks an ecosystem.
+  void _maybeShowShareSheet() {
+    if (!mounted) return;
+    final EcosystemController? controller = _controller;
+    if (controller == null) return;
+    if (!controller.ready ||
+        controller.needsOnboarding ||
+        controller.error != null ||
+        controller.pendingSharedFiles.isEmpty ||
+        _shareSheetOpen ||
+        _shareSheetScheduled) {
+      return;
+    }
+    _shareSheetScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      _shareSheetScheduled = false;
+      if (!mounted) return;
+      final EcosystemController? active = _controller;
+      if (active == null ||
+          active.pendingSharedFiles.isEmpty ||
+          _shareSheetOpen) {
+        return;
+      }
+      _shareSheetOpen = true;
+      try {
+        await showShareTargetSheet(context);
+      } finally {
+        _shareSheetOpen = false;
       }
     });
   }

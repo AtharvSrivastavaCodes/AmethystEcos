@@ -84,6 +84,13 @@ cmake_install.cmake
 *.bak
 *.idsig
 
+# Runtime file-sharing data and interrupted transfers
+*.part
+transfers/
+downloads/
+shared_inbox/
+*.part.meta
+
 # Packaged output
 /dist/
 *.deb

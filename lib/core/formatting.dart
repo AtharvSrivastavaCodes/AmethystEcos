@@ -42,4 +42,15 @@ abstract final class Format {
 
   static String memberCount(int count) =>
       count == 1 ? '1 member' : '$count members';
+
+  /// Human-readable file size, for example `2.4 MB`.
+  static String fileSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    final double kb = bytes / 1024;
+    if (kb < 1024) return '${kb.toStringAsFixed(kb < 10 ? 1 : 0)} KB';
+    final double mb = kb / 1024;
+    if (mb < 1024) return '${mb.toStringAsFixed(mb < 10 ? 1 : 0)} MB';
+    final double gb = mb / 1024;
+    return '${gb.toStringAsFixed(2)} GB';
+  }
 }

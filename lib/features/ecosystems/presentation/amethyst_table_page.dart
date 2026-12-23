@@ -1,16 +1,31 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/formatting.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../data/models/chat_message.dart';
 import '../../../data/models/ecosystem.dart';
+import '../../../data/models/file_attachment.dart';
 import '../../../shared/widgets/amethyst_backdrop.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
+import '../../../shared/widgets/file_drop_region.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../shared/widgets/status_chip.dart';
 import '../../../state/ecosystem_controller.dart';
+import '../../../state/file_transfer_state.dart';
+
+/// Intent used by the desktop keyboard shortcut that sends a message.
+class _SendMessageIntent extends Intent {
+  const _SendMessageIntent();
+}
+
+/// Intent used by Shift+Enter to insert a newline in the composer.
+class _NewLineIntent extends Intent {
+  const _NewLineIntent();
+}
 
 /// The Amethyst Table: one private conversation per ecosystem.
 class AmethystTablePage extends StatefulWidget {
@@ -25,9 +40,11 @@ class AmethystTablePage extends StatefulWidget {
 class _AmethystTablePageState extends State<AmethystTablePage> {
   final ScrollController _scroll = ScrollController();
   final TextEditingController _composer = TextEditingController();
+  final FocusNode _inputFocus = FocusNode();
   EcosystemController? _controller;
   bool _opened = false;
   bool _loadingOlder = false;
+  bool _dragging = false;
   int _lastCount = 0;
 
   @override
@@ -56,6 +73,7 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
     _controller?.setTableVisible(widget.ecosystemId, false);
     _scroll.dispose();
     _composer.dispose();
+    _inputFocus.dispose();
     super.dispose();
   }
 
@@ -102,9 +120,33 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
 
   Future<void> _send() async {
     final String text = _composer.text;
-    if (text.trim().isEmpty) return;
+    if (text.trim().isEmpty) {
+      // Empty or whitespace-only input is never sent; keep the cursor ready.
+      if (!_inputFocus.hasFocus) _inputFocus.requestFocus();
+      return;
+    }
     _composer.clear();
+    // Sending must not move focus away from the message field.
+    _inputFocus.requestFocus();
     await _controller?.sendMessage(widget.ecosystemId, text);
+    if (!mounted) return;
+    _inputFocus.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scrollToBottom();
+      if (!_inputFocus.hasFocus) _inputFocus.requestFocus();
+    });
+  }
+
+  /// Handles files dropped from the Windows or Linux file manager.
+  Future<void> _onFilesDropped(List<String> paths) async {
+    if (_dragging && mounted) setState(() => _dragging = false);
+    final EcosystemController? controller = _controller;
+    if (controller == null || paths.isEmpty) return;
+    for (final String path in paths) {
+      if (!mounted) return;
+      await controller.shareFile(widget.ecosystemId, path);
+    }
     if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
@@ -124,21 +166,52 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
             children: [
               _TableHeader(ecosystem: ecosystem),
               Expanded(
-                child: ecosystem == null
-                    ? _Notice(
-                        title: 'This table is closed',
-                        body: 'The ecosystem was deleted or you no longer have access.',
-                      )
-                    : !ecosystem.contains(controller.deviceId)
-                    ? _Notice(
-                        title: 'Access revoked',
-                        body: 'Only accepted members can read or write this table.',
-                      )
-                    : _buildConversation(controller, ecosystem, text),
+                child: FileDropRegion(
+                  onDragEnter: () {
+                    if (!_dragging) setState(() => _dragging = true);
+                  },
+                  onDragLeave: () {
+                    if (_dragging) setState(() => _dragging = false);
+                  },
+                  onFilesDropped: _onFilesDropped,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ecosystem == null
+                          ? _Notice(
+                              title: 'This table is closed',
+                              body: 'The ecosystem was deleted or you no longer have access.',
+                            )
+                          : !ecosystem.contains(controller.deviceId)
+                          ? _Notice(
+                              title: 'Access revoked',
+                              body: 'Only accepted members can read or write this table.',
+                            )
+                          : _buildConversation(controller, ecosystem, text),
+                      IgnorePointer(
+                        child: AnimatedOpacity(
+                          duration: controller.motionEnabled
+                              ? const Duration(milliseconds: 180)
+                              : Duration.zero,
+                          opacity: _dragging ? 1 : 0,
+                          child: _DropOverlay(
+                            ecosystemName: ecosystem?.name ?? 'this table',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
+              if (controller.uploads.isNotEmpty)
+                _UploadStrip(
+                  uploads: controller.uploads,
+                  onDismiss: controller.dismissUpload,
+                ),
               if (ecosystem != null && ecosystem.contains(controller.deviceId))
                 _Composer(
                   controller: _composer,
+                  focusNode: _inputFocus,
                   ecosystemName: ecosystem.name,
                   onSend: _send,
                 ),
@@ -353,14 +426,16 @@ class _MessageBubble extends StatelessWidget {
                     : Colors.white.withValues(alpha: 0.08),
               ),
             ),
-            child: Text(
-              message.body,
-              style: text.bodyMedium?.copyWith(
-                fontSize: 13.5,
-                height: 1.38,
-                color: AmethystColors.textPrimary,
-              ),
-            ),
+            child: message.isFile
+                ? _AttachmentCard(message: message)
+                : Text(
+                    message.body,
+                    style: text.bodyMedium?.copyWith(
+                      fontSize: 13.5,
+                      height: 1.38,
+                      color: AmethystColors.textPrimary,
+                    ),
+                  ),
           ),
           const SizedBox(height: 4),
           Row(
@@ -377,6 +452,445 @@ class _MessageBubble extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+IconData _fileIcon(FileCategory category) => switch (category) {
+  FileCategory.document => Icons.description_rounded,
+  FileCategory.image => Icons.image_rounded,
+  FileCategory.video => Icons.movie_rounded,
+  FileCategory.audio => Icons.audio_file_rounded,
+  FileCategory.archive => Icons.folder_zip_rounded,
+  FileCategory.code => Icons.code_rounded,
+  FileCategory.other => Icons.insert_drive_file_rounded,
+};
+
+String _fileCategoryLabel(FileCategory category) => switch (category) {
+  FileCategory.document => 'Document',
+  FileCategory.image => 'Image',
+  FileCategory.video => 'Video',
+  FileCategory.audio => 'Audio',
+  FileCategory.archive => 'Archive',
+  FileCategory.code => 'Source file',
+  FileCategory.other => 'File',
+};
+
+Color _fileColor(FileCategory category) => switch (category) {
+  FileCategory.document => AmethystColors.amethystLight,
+  FileCategory.image => AmethystColors.bloom,
+  FileCategory.video => AmethystColors.glint,
+  FileCategory.audio => AmethystColors.amethyst,
+  FileCategory.archive => AmethystColors.warning,
+  FileCategory.code => AmethystColors.glint,
+  FileCategory.other => AmethystColors.amethystLight,
+};
+
+/// One shared file shown as a first-class message inside Amethyst Table.
+class _AttachmentCard extends StatelessWidget {
+  const _AttachmentCard({required this.message});
+
+  final ChatMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final FileAttachment attachment = message.attachment!;
+    final EcosystemController controller = EcosystemScope.of(context);
+    final TextTheme text = Theme.of(context).textTheme;
+    final bool local = controller.hasLocalFile(
+      message.ecosystemId,
+      attachment.fileId,
+    );
+    final DownloadState? state = controller.downloadState(
+      message.ecosystemId,
+      attachment.fileId,
+    );
+    final DownloadPhase phase =
+        state?.phase ?? (local ? DownloadPhase.completed : DownloadPhase.idle);
+    final String typeLabel = attachment.extension.isEmpty
+        ? _fileCategoryLabel(attachment.category)
+        : '${attachment.extension.toUpperCase()} file';
+    final Color iconColor = _fileColor(attachment.category);
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: iconColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  _fileIcon(attachment.category),
+                  size: 21,
+                  color: iconColor,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      attachment.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodyMedium?.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: AmethystColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$typeLabel · ${Format.fileSize(attachment.size)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(
+                        fontSize: 10.5,
+                        color: AmethystColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          if (!local && phase == DownloadPhase.downloading)
+            _downloadProgress(context, controller, attachment, state)
+          else if (!local && phase == DownloadPhase.failed)
+            _downloadFailure(context, controller, attachment, state)
+          else if (local)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.check_circle_rounded,
+                  size: 14,
+                  color: AmethystColors.success,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Tooltip(
+                    message: state?.savedPath ?? '',
+                    child: Text(
+                      message.mine
+                          ? 'Shared · available on this device'
+                          : state?.savedPath != null
+                          ? 'Saved to downloads'
+                          : 'Available on this device',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(
+                        fontSize: 10.5,
+                        color: AmethystColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => unawaited(
+                  controller.downloadFile(
+                    message.ecosystemId,
+                    attachment.fileId,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  foregroundColor: AmethystColors.amethystLight,
+                ),
+                icon: const Icon(Icons.download_rounded, size: 16),
+                label: const Text('Download', style: TextStyle(fontSize: 11.5)),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _downloadProgress(
+    BuildContext context,
+    EcosystemController controller,
+    FileAttachment attachment,
+    DownloadState? state,
+  ) {
+    final TextTheme text = Theme.of(context).textTheme;
+    final int received = state?.receivedBytes ?? 0;
+    final int total = state?.totalBytes ?? attachment.size;
+    final int percent = state == null ? 0 : (state.progress * 100).round();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '$percent% · ${Format.fileSize(received)} of ${Format.fileSize(total)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodySmall?.copyWith(
+                  fontSize: 10.5,
+                  color: AmethystColors.textSecondary,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: () => unawaited(
+                controller.cancelDownload(
+                  message.ecosystemId,
+                  attachment.fileId,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                foregroundColor: AmethystColors.textSecondary,
+              ),
+              child: const Text('Cancel', style: TextStyle(fontSize: 10.5)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            value: state?.progress ?? 0,
+            minHeight: 4,
+            backgroundColor: Colors.white.withValues(alpha: 0.08),
+            color: AmethystColors.amethyst,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _downloadFailure(
+    BuildContext context,
+    EcosystemController controller,
+    FileAttachment attachment,
+    DownloadState? state,
+  ) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 1),
+              child: Icon(
+                Icons.error_outline_rounded,
+                size: 14,
+                color: AmethystColors.warning,
+              ),
+            ),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                state?.error ?? 'The download failed.',
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodySmall?.copyWith(
+                  fontSize: 10.5,
+                  color: AmethystColors.warning,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => unawaited(
+              controller.downloadFile(message.ecosystemId, attachment.fileId),
+            ),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              foregroundColor: AmethystColors.amethystLight,
+            ),
+            icon: const Icon(Icons.refresh_rounded, size: 15),
+            label: const Text('Retry', style: TextStyle(fontSize: 11.5)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Visual drop target shown over the conversation while files are dragged in.
+class _DropOverlay extends StatelessWidget {
+  const _DropOverlay({required this.ecosystemName});
+
+  final String ecosystemName;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return Container(
+      margin: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: AmethystColors.amethyst.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: AmethystColors.amethystLight.withValues(alpha: 0.55),
+          width: 1.5,
+        ),
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.upload_file_rounded,
+                size: 42,
+                color: AmethystColors.amethystLight,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Drop files to share in $ecosystemName',
+                textAlign: TextAlign.center,
+                style: text.titleMedium?.copyWith(fontSize: 15),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Release to add them to this Amethyst Table.',
+                textAlign: TextAlign.center,
+                style: text.bodySmall?.copyWith(fontSize: 11.5),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Progress and error feedback for local files being copied for sharing.
+class _UploadStrip extends StatelessWidget {
+  const _UploadStrip({required this.uploads, required this.onDismiss});
+
+  final List<FileUploadState> uploads;
+  final void Function(String id) onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    final List<FileUploadState> visible = uploads.length > 4
+        ? uploads.sublist(uploads.length - 4)
+        : uploads;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.07)),
+        ),
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final FileUploadState upload in visible)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    children: [
+                      Icon(
+                        upload.error != null
+                            ? Icons.error_outline_rounded
+                            : upload.done
+                            ? Icons.check_circle_rounded
+                            : Icons.upload_file_rounded,
+                        size: 16,
+                        color: upload.error != null
+                            ? AmethystColors.warning
+                            : upload.done
+                            ? AmethystColors.success
+                            : AmethystColors.amethystLight,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              upload.error != null
+                                  ? '${upload.name}: ${upload.error}'
+                                  : upload.done
+                                  ? '${upload.name} · shared'
+                                  : 'Sharing ${upload.name} · ${(upload.progress * 100).round()}%',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodySmall?.copyWith(
+                                fontSize: 11,
+                                color: upload.error != null
+                                    ? AmethystColors.warning
+                                    : AmethystColors.textSecondary,
+                              ),
+                            ),
+                            if (upload.error == null && !upload.done) ...[
+                              const SizedBox(height: 3),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(99),
+                                child: LinearProgressIndicator(
+                                  value: upload.progress,
+                                  minHeight: 3,
+                                  backgroundColor: Colors.white.withValues(
+                                    alpha: 0.08,
+                                  ),
+                                  color: AmethystColors.amethyst,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: upload.error != null ? 'Dismiss' : 'Close',
+                        onPressed: () => onDismiss(upload.id),
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 15,
+                          color: AmethystColors.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -500,13 +1014,20 @@ class _Notice extends StatelessWidget {
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
+    required this.focusNode,
     required this.ecosystemName,
     required this.onSend,
   });
 
   final TextEditingController controller;
+  final FocusNode focusNode;
   final String ecosystemName;
   final Future<void> Function() onSend;
+
+  bool get _desktop =>
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux ||
+      defaultTargetPlatform == TargetPlatform.macOS;
 
   @override
   Widget build(BuildContext context) {
@@ -523,48 +1044,11 @@ class _Composer extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  minLines: 1,
-                  maxLines: 4,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => onSend(),
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    color: AmethystColors.textPrimary,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: 'Message $ecosystemName',
-                    hintStyle: const TextStyle(
-                      color: AmethystColors.textMuted,
-                      fontSize: 13,
-                    ),
-                    filled: true,
-                    fillColor: Colors.white.withValues(alpha: 0.05),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 13,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.1),
-                      ),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: const BorderSide(
-                        color: AmethystColors.amethyst,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              Expanded(child: _buildInput()),
               const SizedBox(width: 10),
               IconButton(
                 tooltip: 'Send',
-                onPressed: onSend,
+                onPressed: () => unawaited(onSend()),
                 style: IconButton.styleFrom(
                   backgroundColor: AmethystColors.amethyst.withValues(
                     alpha: 0.2,
@@ -581,6 +1065,87 @@ class _Composer extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildInput() {
+    final Widget field = TextField(
+      controller: controller,
+      focusNode: focusNode,
+      minLines: 1,
+      maxLines: 4,
+      keyboardType: _desktop ? TextInputType.multiline : TextInputType.text,
+      textInputAction: _desktop
+          ? TextInputAction.newline
+          : TextInputAction.send,
+      // Keep focus in the field: the default Enter handling moves focus away.
+      onEditingComplete: () {},
+      onSubmitted: _desktop ? null : (_) => unawaited(onSend()),
+      style: const TextStyle(fontSize: 13.5, color: AmethystColors.textPrimary),
+      decoration: InputDecoration(
+        hintText: 'Message $ecosystemName',
+        hintStyle: const TextStyle(
+          color: AmethystColors.textMuted,
+          fontSize: 13,
+        ),
+        filled: true,
+        fillColor: Colors.white.withValues(alpha: 0.05),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 13,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: const BorderSide(color: AmethystColors.amethyst),
+        ),
+      ),
+    );
+    if (!_desktop) return field;
+    // Enter sends without moving focus. Shift+Enter is not mapped, so the
+    // field inserts a newline as usual.
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.enter): _SendMessageIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter): _SendMessageIntent(),
+        SingleActivator(LogicalKeyboardKey.enter, shift: true):
+            _NewLineIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter, shift: true):
+            _NewLineIntent(),
+      },
+      child: Actions(
+        actions: {
+          _SendMessageIntent: CallbackAction<_SendMessageIntent>(
+            onInvoke: (_) {
+              unawaited(onSend());
+              return null;
+            },
+          ),
+          _NewLineIntent: CallbackAction<_NewLineIntent>(
+            onInvoke: (_) {
+              _insertNewLine();
+              return null;
+            },
+          ),
+        },
+        child: field,
+      ),
+    );
+  }
+
+  /// Inserts a newline at the caret without moving focus.
+  void _insertNewLine() {
+    final TextEditingValue value = controller.value;
+    final TextSelection selection = value.selection;
+    final int start = selection.isValid ? selection.start : value.text.length;
+    final int end = selection.isValid ? selection.end : value.text.length;
+    controller.value = value.copyWith(
+      text: value.text.replaceRange(start, end, '\n'),
+      selection: TextSelection.collapsed(offset: start + 1),
+      composing: TextRange.empty,
     );
   }
 }

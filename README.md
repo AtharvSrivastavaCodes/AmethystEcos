@@ -18,9 +18,13 @@ independent **ecosystems**, and talk in a private **Amethyst Table** chat for
 each ecosystem. It needs no account, no cloud database, no external server and
 no internet connection for its core functions.
 
+Members can also share files inside a table and download them on any connected
+member device over the same encrypted local connection. Shared files never
+leave the local network and need no cloud storage.
+
 One device can be in many ecosystems at once. Each ecosystem has its own
-members, membership revision, invitations and chat history. Joining or changing
-one ecosystem never changes another.
+members, membership revision, invitations, chat history and shared files.
+Joining or changing one ecosystem never changes another.
 
 The app does not use Google OAuth, Supabase, cloud messaging or simulated
 devices. Every device, connection, invitation and message comes from the local
@@ -35,7 +39,8 @@ runtime state.
 | Trust | Discovery does not grant access. Devices exchange signed frames after a public-key handshake, and membership only starts after an invitation is accepted. |
 | Ecosystem | A named group with its own UUID, creator, revision, member list and chat history. |
 | Invitation | An authenticated request for one device to join one ecosystem. It expires after 24 hours and can be accepted, declined, cancelled or ignored. |
-| Amethyst Table | The chat for one ecosystem. Each ecosystem has its own table and local history. |
+| Amethyst Table | The chat for one ecosystem. Each ecosystem has its own table, local history and shared attachments. |
+| Attachment | A file message inside one table. It carries metadata in the chat; the real bytes move in chunks over the authenticated peer connection when a member downloads it. |
 | Roles | The creator administers invitations, renames, member removal and deletion. Other devices are members. |
 
 ## Device identity
@@ -254,8 +259,13 @@ Message fields:
 - `ecosystem_id`
 - `sender_device_id`
 - `sender_display_name` snapshot
-- `message_type` (`text` today)
-- `message_content`
+- `message_type` (`text` or `file`; older databases contain only `text`)
+- `message_content` (the text, or for a file message the display name)
+- attachment metadata for file messages: random `fileId`, original display
+  name, size in bytes, SHA-256 digest, optional MIME type and the sharing
+  device ID. It is stored as JSON in the existing `body` column with
+  `kind = file`, so schema version 1 stays readable by older builds and older
+  text messages keep loading.
 - `created_at` (UTC epoch milliseconds internally, formatted locally)
 - `sender_sequence_number` (`seq`, starting at 1 per sender per ecosystem)
 - `protocol_version`
@@ -286,6 +296,86 @@ Limits: there is no always-online relay. A message reaches an offline member
 only when that member later reconnects to a device that kept the message. There
 is no background delivery service.
 
+## Ecosystem-wide file sharing
+
+Files are first-class `file` messages inside the same Amethyst Table
+conversation as text. A shared file appears with its original name, extension
+and category icon, size, sender, and download/transfer state.
+
+### Lifecycle
+
+1. A member selects a file (Android share sheet, or dropping files on the
+table window on Windows/Linux).
+2. The app validates the file and copies it in chunks into application-managed
+shared storage, hashing it with SHA-256 while streaming.
+3. An attachment message is stored in SQLite and sent as a signed `msg` frame
+to the other ecosystem members. Its metadata is also returned by `syncState`
+catch-up, so offline members receive it on reconnect.
+4. Members see the attachment card in the table and press **Download**.
+5. The receiver asks a connected member of the same ecosystem for the file,
+shows progress, verifies the received size and SHA-256, then moves the
+verified file into shared storage and saves a copy in the downloads folder.
+6. A member who has downloaded a file can serve it to other members, even
+after the original sender disconnects.
+
+### Transfer protocol
+
+All file frames use the existing signed, encrypted peer session created by
+`LanMesh`; no extra port or unauthenticated service is opened.
+
+- `fileHave` announces which random file IDs this device can serve, grouped by
+ecosystem. It is exchanged on connect, after sharing and after a download.
+- `fileReq` asks one member for a file from a byte offset (used for resume).
+  The receiving member must be an accepted member of that one ecosystem.
+- `fileStart`, `fileReady`, `fileChunk`, `fileAck`, `fileEnd` stream the file.
+  Chunks are at most 48 KiB of raw bytes (base64 in one signed frame, below the
+  512 KiB frame limit). The sender sends one chunk at a time and waits for the
+  receiver's `fileAck`, so a slow receiver cannot be flooded and a drop is
+detected quickly.
+- `fileCancel` stops a transfer and removes its temporary bytes; `fileError`
+reports a clear failure to the other side; `fileDone` confirms storage.
+- A disconnect keeps the verified partial bytes; pressing **Retry** asks the
+provider to continue from that offset. A wrong final size or SHA-256 discards
+the partial file and reports an integrity error.
+
+### Storage layout
+
+Under the same application-support folder as the database
+(`<app support>/amethystecos/`):
+
+- `shared/<ecosystemId>/<fileId>`: complete shared files served to members.
+  Paths use only validated random IDs; user filenames never form a path, so
+  `../` and absolute names cannot escape storage.
+- `transfers/<ecosystemId>__<fileId>.part`: temporary incoming bytes, kept
+  apart from shared files and removed after completion or cancellation.
+- `downloads/<ecosystemId>/<name>`: verified copies saved for the user.
+  Existing files are never overwritten; a number is added (`notes (1).txt`).
+
+Files are capped at 1 GiB. Filenames are sanitized for display and downloads.
+Deleting an ecosystem, or leaving it, removes only that ecosystem's shared
+files, partial transfers and downloads.
+
+### Availability and ecosystem isolation
+
+Every attachment belongs to one ecosystem. A download looks up metadata only
+inside the requested ecosystem, rejects a file reference from another table,
+and asks only connected members of that ecosystem. A file is reported as
+available only when a connected member really holds it; if no reachable member
+has it, the card shows a clear message and a **Retry** action. Downloaded
+files are replicated locally and announced, so they stay available through
+other online members while the sender is offline. A member who never
+downloaded a file cannot serve it, and there is no cloud copy.
+
+## Amethyst Table input and focus behaviour
+
+On Windows, Linux and macOS, pressing **Enter** sends the message and keeps
+keyboard focus in the composer, so the next message can be typed immediately.
+**Shift + Enter** inserts a newline and does not send. Empty or
+whitespace-only messages are rejected. On Android the soft keyboard sends with
+its send action and the field is refocused afterwards. Switching ecosystems or
+leaving the table disposes the input state cleanly.
+
+
 ## Local storage
 
 SQLite is the database on Linux, Windows, macOS and Android, opened from the
@@ -315,6 +405,10 @@ On first open, legacy `state.json` and `messages/*.jsonl` files from the
 earlier storage format are imported once into SQLite. Legacy message sequence
 numbers are assigned per sender in file order. The old files are left untouched.
 
+Shared files use separate application-managed folders (`shared/`,
+`transfers/`, `downloads/`) beside the database; see **Ecosystem-wide file
+sharing** above.
+
 ## Security and privacy
 
 - Persistent Ed25519 identity; private seed in platform secure storage.
@@ -331,6 +425,12 @@ numbers are assigned per sender in file order. The old files are left untouched.
 - Input lengths are bounded by the frame size limit and message trimming.
 - Listeners bind to all IPv4 interfaces on an ephemeral TCP port only while the
   app runs; discovery stops when the app is backgrounded.
+- File requests and chunks require membership of that one ecosystem. File paths
+  use validated random IDs only (no traversal). Received files are checked
+  against their expected size and SHA-256 before being kept, and file frames
+  have bounded chunk and frame sizes. Android shared content URIs are copied
+  into app cache with a temporary grant and the cache copy is removed after
+  sharing or cancelling.
 - No Wi-Fi passwords are requested or stored.
 - No analytics, telemetry, ads or external network calls are made by the core.
 - The app treats "local network available" separately from "internet
@@ -343,7 +443,7 @@ numbers are assigned per sender in file order. The old files are left untouched.
 | Platform | Status (Version 1.0.0) |
 | --- | --- |
 | Linux desktop (Fedora 45 XFCE) | Built, packaged as RPM and DEB, and launched as an ordinary user. Identity creation, keyring storage, encrypted fallback with no keyring, restart persistence and existing-identity protection were verified on Fedora. Other distributions use the same standard interfaces but were not run here. |
-| Windows desktop | Source and runner are present. `flutter build windows --release` needs a Windows host with Visual Studio; the GitHub Actions workflow builds the ZIP there. Not built or run on this Fedora host. |
+| Windows desktop | Source, runner and native OLE file-drop channel are present. The release executable builds on Windows 11 with Visual Studio Build Tools 2022 (2026-12-23 pass). Real LAN runtime and a packaged ZIP were not exercised in this pass. |
 | Android | Release APK built with Android SDK 36, build-tools 36.0.0 and Flutter 3.50.3 (locally debug-signed when no release key is configured). Not installed on a physical phone in this environment. |
 | Chrome/web | UI preview only. Socket and SQLite/secure-storage native paths are not usable as a full local-network app in a browser. |
 
@@ -354,6 +454,10 @@ numbers are assigned per sender in file order. The old files are left untouched.
 - Runtime permission: the app asks for location/nearby-Wi-Fi access only when
   the user presses **Allow** in Settings or Devices, to display the current
   Wi-Fi name. Without it, discovery and chat still work and the SSID is hidden.
+- Native share sheet: `MainActivity` declares `ACTION_SEND` and
+  `ACTION_SEND_MULTIPLE` for `*/*`. It copies the incoming content URI into
+  app cache, then the app shows an ecosystem-selection sheet and posts the file
+  as an attachment in that table. No storage permission is needed.
 - The app does not use multicast sockets, so it does not declare
   `CHANGE_WIFI_MULTICAST_STATE` or acquire a `MulticastLock`.
 - Local network discovery uses broadcast sockets. Android's network security
@@ -414,10 +518,13 @@ lib/
 │  ├─ platform/app_platform.dart platform enum + detection
 │  └─ theme/                    colours and dark ThemeData
 ├─ data/
+│  ├─ files/
+│  │  ├─ file_transfer_service.dart  shared/transfer/download storage, streaming, SHA-256
+│  │  └─ incoming_share.dart    Android share-sheet bridge
 │  ├─ identity/
 │  │  ├─ local_identity.dart    identity load/create, metadata, rename
 │  │  └─ secret_store.dart      platform secure store + test store
-│  ├─ models/                   ChatMessage, Ecosystem, member, Invitation, device
+│  ├─ models/                   ChatMessage, FileAttachment, Ecosystem, member, Invitation, device
 │  ├─ net/
 │  │  ├─ protocol.dart          wire format, signing, replay guard
 │  │  ├─ network_info.dart      interface enumeration, endpoint parsing
@@ -438,7 +545,7 @@ lib/
 │  ├─ devices/                  radar, list, filters, invite/manual connect
 │  ├─ invitations/              accept/decline/cancel
 │  └─ settings/                 preferences, identity, rename, network info
-└─ shared/widgets/              glass panel, buttons, shard, chips, layout
+└─ shared/widgets/              glass panel, buttons, shard, chips, layout, file drop region
 ```
 
 Service responsibilities are split as: identity + secure storage; network
@@ -485,7 +592,6 @@ a side rail and visible scrollbars; phones use a bottom bar with a badge.
 | Dependency | Purpose | License / status |
 | --- | --- | --- |
 | `material_ui` | Material widgets for Flutter 3.50 | BSD, maintained |
-| `cupertino_icons` | Icon fallback set | MIT |
 | `cryptography` | Ed25519 keys, signing, verification, SHA-256 | Apache-2.0 |
 | `path_provider` | OS application-support directory | BSD |
 | `sqlite3` | SQLite FFI access with native asset build | MIT |
@@ -637,6 +743,17 @@ The test suite covers:
   last-opened-ecosystem restore.
 - Widget layout on desktop and 360 px phone sizes, create-ecosystem flow and
   every destination.
+- File metadata validation, safe filenames, streamed sharing, resume after a
+  partial receive, SHA-256 rejection, download collision handling and Android
+  share-list parsing.
+- Loopback file sharing: attachment delivery, real byte transfer in multiple
+  chunks, local download and file persistence after restart, non-member
+  rejection, traversal rejection, ecosystem isolation, and serving a downloaded
+  file after the original owner disconnects.
+- Composer focus behaviour: repeated Enter sends without losing focus,
+  Shift+Enter inserts a newline, empty messages are rejected, and Android's
+  send action refocuses the field.
+- Attachment card rendering in the Amethyst Table widget.
 
 There is no physical two-device test in this repository environment; see
 Limitations.
@@ -658,11 +775,11 @@ zone.
 
 ## Current implementation status (Version 1.0.0)
 
-Verified in this environment (Fedora 45 XFCE, Flutter 3.50.3):
+Verified in this environment (Fedora 45 XFCE and Windows 11, Flutter 3.50.3):
 
-- `flutter analyze` reports no issues. `flutter test` passes all 57 tests,
-  including secure-storage, encrypted fallback, identity-preservation and
-  retry tests.
+- `flutter analyze` reports no issues. `flutter test` passes the full suite,
+  including secure-storage, encrypted fallback, identity-preservation, sync,
+  file-sharing and chat-input focus tests.
 - Linux release bundle builds with `flutter build linux --release` and launches
   as an ordinary user.
 - Linux identity is created once, the seed is stored in the Secret Service
@@ -707,11 +824,18 @@ Fully implemented in code and covered by automated tests:
   diagnostics and device rename UI.
 - Android release APK build (`flutter build apk --release`, debug-signed local
   build) and web compile check.
+- Ecosystem-wide file sharing in Amethyst Table: streamed import with SHA-256,
+  attachment messages, download progress, retry/resume, cancel, integrity
+  verification, ecosystem isolation and member-to-member availability.
+- Android native share-sheet receiver and ecosystem-selection sheet in code.
+- Windows (OLE `IDropTarget`) and Linux (GTK drag-dest) native file drop
+  channels with a visual drop overlay and multi-file support in code.
 
 Implemented in code but not fully verified in this environment:
 
-- Windows build and runtime (needs a Windows host with Visual Studio; see
-  `.github/workflows/release.yml`).
+- Windows runtime: LAN discovery/invite/chat, packaged ZIP and native
+  drag-and-drop were not exercised; only the release build was checked on
+  Windows 11 with Visual Studio Build Tools 2022.
 - Android runtime: install, permissions, backgrounding, lifecycle and
   safe-area behavior on a physical device.
 - Debian/Ubuntu package installation and runtime (the DEB is built on Fedora
@@ -725,17 +849,22 @@ Not implemented:
 - Native Wi-Fi state, SSID, subnet mask or adapter-type APIs.
 - QR-code connection assistance.
 - Background execution/foreground service on Android.
-- Attachment, image or file messages; typing indicators; read receipts beyond
-  delivery ack.
+- Image previews, in-chat media playback, typing indicators and read receipts
+  beyond delivery ack.
+- A desktop file-picker button (desktop sharing uses drag-and-drop; Android
+  uses the native share sheet).
 - Physical-device hardware testing.
 
 ## Known limitations and remaining platform checks
 
-- **Build coverage:** Linux RPM/DEB and the Android APK were built on the
-  Fedora 45 host. `flutter build windows --release` needs a Windows host with
-  Visual Studio and was not run here; the GitHub Actions workflow builds it.
-  The Linux bundle and its extracted RPM were launched and exercised on
-  Fedora; physical Android, Debian and Windows runtime checks remain open.
+- **Build coverage:** earlier 1.0.0 Linux RPM/DEB and Android work was done on
+  Fedora 45; this file-sharing pass on Windows 11 (2026-12-23) verified
+  `flutter analyze`, the full test suite, `flutter build windows --release`
+  (including the new OLE drop code) and `flutter build apk --release`
+  (including the new share-sheet code and manifest filters). A Linux host is
+  required to compile the new Linux GTK file-drop runner and package RPM/DEB;
+  that build was not possible on the Windows host used for this pass. Physical
+  Linux, Windows and Android LAN runtime checks remain open.
 - **Web is a preview:** browsers cannot bind UDP/TCP sockets or open the SQLite
   native asset used here, so the web build uses an in-memory store and cannot
   persist, discover or sync. Web is retained only as a UI preview.
@@ -757,6 +886,9 @@ Not implemented:
   tested in this pass; only Fedora 45 XFCE was run here. The plugin is not used
   on Linux because its native error path could terminate the process; the app
   uses its own libsecret channel instead.
+- **Linux drag-and-drop build:** `linux/runner/file_drop_channel.cc` uses the
+  existing GTK 3 and Flutter Linux embedding APIs and was written for this
+  pass, but it could not be compiled or run on the Windows development host.
 - **Linux firewall:** outbound unicast probes and outbound TCP connections let
   Linux discover and connect through a default firewalld public zone. Inbound
   connections from other devices need the `amethystecos` firewalld service (or
@@ -770,6 +902,19 @@ Not implemented:
   SSID. Without these the app shows Wi-Fi connection state where available,
   a clear hint, and the Allow button on Android. Subnet masks are still not
   displayed.
+- **File availability:** there is no cloud copy and no automatic background
+  pre-download. A file can be downloaded only while a connected ecosystem
+  member holds it. A member who downloaded it can serve it after the original
+  sender leaves. Shared files are capped at 1 GiB and downloads are saved under
+  the app's `downloads/<ecosystemId>/` folder, not the system Downloads folder.
+- **Desktop drag-and-drop:** implemented through native channels on Windows
+  (`IDropTarget`) and Linux (GTK `text/uri-list`). The Windows build is compiled
+  here; neither native drop path was exercised with a real file-manager drag
+  in this environment, and Windows/Linux runtime drag behavior remains to be
+  verified on a desktop.
+- **Android share sheet:** manifest filters and content-URI copying are in
+  place; runtime sharing from another app was not tested on a physical device
+  or emulator in this environment.
 - **Roles:** creator/member only; no transfer of ownership or admin promotion.
 - **Testing gaps:** no emulator/device tests, no OS-level firewall tests, no
   physical two-device run, no network interruption test outside loopback.
@@ -831,6 +976,20 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
 - **GTK prints `Failed to read XDG desktop portal settings` on XFCE:** this is
   an optional desktop-portal warning from GTK. It is not caused by
   AmethystEcos and does not affect the app or its secure storage.
+- **A shared file cannot be downloaded:** the sender and receiver must be
+  connected in the same ecosystem, and at least one connected member must hold
+  the file. Wait for a member with the file to come online, then press
+  **Retry**; a partial download resumes from its last confirmed byte.
+- **A download says the integrity check failed:** the received data did not
+  match the attachment's SHA-256. The partial file was removed; press **Retry**
+  against another connected member that has the file.
+- **AmethystEcos does not appear in Android's share menu:** share the file from
+  an app or file manager that uses Android's standard **Share** action; the app
+  registers `ACTION_SEND` and `ACTION_SEND_MULTIPLE` for all types.
+- **Dropping a file on the Amethyst Table does nothing:** drag a real file from
+  Explorer or a Linux file manager over the open table conversation. The drop
+  overlay appears while hovering; folders are ignored and only files are
+  accepted.
 
 ## Roadmap
 
@@ -846,7 +1005,7 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
 - [x] Persist last selected ecosystem (local read positions still in memory)
 - [ ] Persist per-ecosystem read positions
 - [ ] Foreground/background delivery strategy for Android
-- [ ] File and image sharing inside an ecosystem
+- [x] File sharing inside an ecosystem (Android share sheet, Windows/Linux drag-and-drop)
 - [x] Android release APK build
 - [ ] Physical device verification on Linux, Windows and Android
 

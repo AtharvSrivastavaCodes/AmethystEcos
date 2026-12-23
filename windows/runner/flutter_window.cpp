@@ -2,6 +2,7 @@
 
 #include <optional>
 
+#include "file_drop_channel.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "network_info_channel.h"
 
@@ -28,6 +29,9 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterNetworkInfoChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  drop_target_ = RegisterFileDropTarget(
+      flutter_controller_->engine()->messenger(),
+      flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -42,6 +46,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (drop_target_ != nullptr && flutter_controller_ &&
+      flutter_controller_->view()) {
+    UnregisterFileDropTarget(drop_target_,
+                             flutter_controller_->view()->GetNativeWindow());
+    drop_target_ = nullptr;
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

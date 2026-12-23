@@ -2,19 +2,47 @@ package io.amethystecos.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
     private val channelName = "io.amethystecos/network_info"
+    private val shareChannelName = "io.amethystecos/share"
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var shareChannel: MethodChannel? = null
+    private val pendingSharedFiles = mutableListOf<Map<String, Any?>>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Copy shared files before Flutter starts so a cold start never loses
+        // the incoming content URI. A recreated activity skips its old intent.
+        if (savedInstanceState == null) {
+            pendingSharedFiles.addAll(collectSharedFiles(intent))
+        }
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val files = collectSharedFiles(intent)
+        if (files.isEmpty()) return
+        pendingSharedFiles.addAll(files)
+        shareChannel?.invokeMethod("onSharedFiles", null)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -26,6 +54,138 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        shareChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            shareChannelName,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumeSharedFiles" -> {
+                        val files = ArrayList(pendingSharedFiles)
+                        pendingSharedFiles.clear()
+                        result.success(files)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    /** Copies shared content URIs into app cache so later reads need no grant. */
+    private fun collectSharedFiles(intent: Intent?): List<Map<String, Any?>> {
+        if (intent == null) return emptyList()
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
+            return emptyList()
+        }
+        val uris = mutableListOf<Uri>()
+        val clip = intent.clipData
+        if (clip != null) {
+            for (index in 0 until clip.itemCount) {
+                clip.getItemAt(index).uri?.let { uris.add(it) }
+            }
+        }
+        if (uris.isEmpty()) {
+            if (action == Intent.ACTION_SEND) {
+                extrasSingleUri(intent)?.let { uris.add(it) }
+            } else {
+                uris.addAll(extrasMultipleUris(intent))
+            }
+        }
+        val inbox = File(cacheDir, "shared_inbox")
+        val copied = mutableListOf<Map<String, Any?>>()
+        var index = 0
+        for (uri in uris.distinct()) {
+            try {
+                val name = safeDisplayName(displayName(uri))
+                val folder = File(
+                    inbox,
+                    "${System.currentTimeMillis()}_${index}",
+                )
+                if (!folder.exists() && !folder.mkdirs()) {
+                    Log.w(TAG, "Could not create the shared inbox folder")
+                    continue
+                }
+                val destination = File(folder, name)
+                val input = contentResolver.openInputStream(uri)
+                if (input == null) {
+                    Log.w(TAG, "The shared provider returned no data")
+                    continue
+                }
+                input.use { source ->
+                    FileOutputStream(destination).use { target ->
+                        source.copyTo(target)
+                    }
+                }
+                val mime = contentResolver.getType(uri) ?: intent.type
+                copied.add(
+                    mapOf(
+                        "path" to destination.absolutePath,
+                        "name" to name,
+                        "mimeType" to mime,
+                    ),
+                )
+                index++
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not copy a shared file: ${error.message}")
+            }
+        }
+        return copied
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extrasSingleUri(intent: Intent): Uri? =
+        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+
+    @Suppress("DEPRECATION")
+    private fun extrasMultipleUris(intent: Intent): List<Uri> =
+        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM) ?: emptyList()
+
+    private fun displayName(uri: Uri): String {
+        var name: String? = null
+        try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (column >= 0) name = cursor.getString(column)
+                }
+            }
+        } catch (_: Exception) {
+            // Fall back to the URI segment below.
+        }
+        val raw = name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment
+            ?: "shared-file"
+        return raw.substringAfterLast('/').substringAfterLast('\\')
+    }
+
+    private fun safeDisplayName(raw: String): String {
+        val forbidden = "\\/:*?\"<>|"
+        val cleaned = StringBuilder()
+        for (ch in raw) {
+            if (ch.code < 0x20 || ch.code == 0x7F || forbidden.contains(ch)) {
+                cleaned.append('_')
+            } else {
+                cleaned.append(ch)
+            }
+        }
+        var name = cleaned.toString().trim().trim('.')
+        if (name.isEmpty()) name = "shared-file"
+        if (name.length > 120) {
+            val dot = name.lastIndexOf('.')
+            name = if (dot > 0 && name.length - dot <= 12) {
+                name.substring(0, 120 - (name.length - dot)) + name.substring(dot)
+            } else {
+                name.substring(0, 120)
+            }
+        }
+        return name
     }
 
     private fun requiredWifiPermissions(): Array<String> {
@@ -196,5 +356,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val PERMISSION_REQUEST_CODE = 45231
+        private const val TAG = "AmethystEcos"
     }
 }

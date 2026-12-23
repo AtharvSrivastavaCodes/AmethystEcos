@@ -1,16 +1,24 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
+
+import 'file_attachment.dart';
 
 /// How a message reached the other members.
 enum MessageStatus { queued, sent, delivered }
 
-enum MessageKind { text }
+enum MessageKind { text, file }
 
 /// One message in an ecosystem's Amethyst Table.
 ///
-/// [kind] is stored as a string so future content types (files, camera frames)
-/// can be added without changing the persisted format. [seq] is the sender's
-/// monotonic per-ecosystem sequence number, used for sync cursors so missing
-/// messages are found without relying on timestamps alone.
+/// [kind] is stored as a string so future content types can be added without
+/// changing the persisted format. [seq] is the sender's monotonic
+/// per-ecosystem sequence number, used for sync cursors so missing messages
+/// are found without relying on timestamps alone.
+///
+/// A file message keeps its attachment metadata in [attachment] and its
+/// display name in [body]. Older text messages and older databases load
+/// unchanged.
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -21,6 +29,7 @@ class ChatMessage {
     required this.createdAt,
     required this.body,
     this.kind = MessageKind.text,
+    this.attachment,
     this.status = MessageStatus.queued,
     this.mine = false,
     this.seq = 0,
@@ -34,6 +43,7 @@ class ChatMessage {
   final DateTime createdAt;
   final String body;
   final MessageKind kind;
+  final FileAttachment? attachment;
   final MessageStatus status;
 
   /// True for messages authored on this device.
@@ -45,6 +55,8 @@ class ChatMessage {
   /// Protocol version the message was written with.
   final int protocolVersion;
 
+  bool get isFile => kind == MessageKind.file && attachment != null;
+
   ChatMessage copyWith({MessageStatus? status, bool? mine}) {
     return ChatMessage(
       id: id,
@@ -54,6 +66,7 @@ class ChatMessage {
       createdAt: createdAt,
       body: body,
       kind: kind,
+      attachment: attachment,
       status: status ?? this.status,
       mine: mine ?? this.mine,
       seq: seq,
@@ -69,6 +82,7 @@ class ChatMessage {
     'createdAt': createdAt.millisecondsSinceEpoch,
     'kind': kind.name,
     'body': body,
+    if (attachment != null) 'attachment': attachment!.toJson(),
     'status': status.name,
     'seq': seq,
     'protocolVersion': protocolVersion,
@@ -79,6 +93,20 @@ class ChatMessage {
     String? mineDeviceId,
   }) {
     final String senderId = (json['senderId'] as String?) ?? '';
+    final String rawKind = (json['kind'] as String?) ?? MessageKind.text.name;
+    final String body = (json['body'] as String?) ?? '';
+    FileAttachment? attachment;
+    if (rawKind == MessageKind.file.name) {
+      attachment = FileAttachment.tryParse(json['attachment']);
+      if (attachment == null && body.startsWith('{')) {
+        try {
+          attachment = FileAttachment.tryParse(jsonDecode(body));
+        } on Object {
+          attachment = null;
+        }
+      }
+    }
+    final bool isFile = rawKind == MessageKind.file.name && attachment != null;
     return ChatMessage(
       id: json['id']! as String,
       ecosystemId: (json['ecosystemId'] as String?) ?? '',
@@ -87,11 +115,9 @@ class ChatMessage {
       createdAt: DateTime.fromMillisecondsSinceEpoch(
         (json['createdAt'] as num?)?.toInt() ?? 0,
       ),
-      body: (json['body'] as String?) ?? '',
-      kind: MessageKind.values.firstWhere(
-        (MessageKind value) => value.name == json['kind'],
-        orElse: () => MessageKind.text,
-      ),
+      body: isFile ? attachment.name : body,
+      kind: isFile ? MessageKind.file : MessageKind.text,
+      attachment: isFile ? attachment : null,
       status: MessageStatus.values.firstWhere(
         (MessageStatus value) => value.name == json['status'],
         orElse: () => MessageStatus.sent,
