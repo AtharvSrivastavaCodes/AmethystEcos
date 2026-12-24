@@ -10,6 +10,7 @@ import '../../../state/ecosystem_controller.dart';
 import '../../onboarding/presentation/onboarding_page.dart';
 import '../../shell/presentation/app_shell.dart';
 import 'splash_screen.dart';
+import 'welcome_page.dart';
 
 /// Shows the splash while the identity, storage and network come up, then
 /// fades into the app shell.
@@ -62,6 +63,11 @@ class _SplashGateState extends State<SplashGate> {
                 message: controller.error!,
                 onRetry: controller.retryInitialize,
               )
+            : controller.needsWelcome
+            ? WelcomePage(
+                key: const ValueKey('welcome'),
+                onComplete: controller.completeWelcome,
+              )
             : controller.needsOnboarding
             ? const OnboardingPage(key: ValueKey('onboarding'))
             : const AppShell(key: ValueKey('shell')),
@@ -100,7 +106,7 @@ class _StartupErrorView extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'AmethystEcos could not start',
+                    'Amethyst Ecos could not start',
                     textAlign: TextAlign.center,
                     style: text.headlineSmall,
                   ),

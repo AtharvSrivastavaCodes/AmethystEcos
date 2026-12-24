@@ -20,7 +20,7 @@ Date:   Fri Dec 18 13:41:25 2026 +0530
 Author: Atharv Srivastava <atharv.07082011@gmail.com>
 Date:   Fri Dec 18 09:18:14 2026 +0530
 
-    feat: optimise multi-platform support and wifi-identification - working AmethystEcos but some non-core errors
+    feat: optimise multi-platform support and wifi-identification - working Amethyst Ecos but some non-core errors
 
 [33mcommit be54565edec5d318d68c63864b94aee776eb10b6[m
 Author: Navneet Mishra <itsnavneetmishra89@gmail.com>
@@ -50,7 +50,7 @@ Date:   Wed Dec 16 11:20:45 2026 +0530
 Author: Navneet Mishra <itsnavneetmishra89@gmail.com>
 Date:   Tue Dec 15 07:28:59 2026 +0530
 
-    feat: working AmethystEcos ready but some glitches
+    feat: working Amethyst Ecos ready but some glitches
 
 [33mcommit 7714971c777bf13529e61c724852581edbbf1703[m
 Author: Atharv Srivastava <atharv.07082011@gmail.com>

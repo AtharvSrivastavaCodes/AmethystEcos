@@ -90,6 +90,36 @@ class _MemoryAppRepository implements AppRepository {
     _messages[messageId] = message.copyWith(status: status);
   }
 
+  @override
+  Future<void> updateMessageState(
+    String ecosystemId,
+    String messageId, {
+    required MessageStatus status,
+    required List<String> deliveredTo,
+    required List<String> readBy,
+  }) async {
+    final ChatMessage? message = _messages[messageId];
+    if (message == null || message.ecosystemId != ecosystemId) return;
+    _messages[messageId] = message.copyWith(
+      status: status,
+      deliveredTo: deliveredTo.toSet(),
+      readBy: readBy.toSet(),
+    );
+  }
+
+  @override
+  Future<List<LocalReadReceipt>> loadLocalReadReceipts(
+    String ecosystemId,
+    String localDeviceId,
+  ) async {
+    return [
+      for (final ChatMessage message in _forEcosystem(ecosystemId))
+        if (message.senderId != localDeviceId &&
+            message.readBy.contains(localDeviceId))
+          LocalReadReceipt(messageId: message.id, senderId: message.senderId),
+    ];
+  }
+
   ChatMessage _withMine(ChatMessage message, String mineDeviceId) {
     return message.copyWith(mine: message.senderId == mineDeviceId);
   }
@@ -185,6 +215,11 @@ class _MemoryAppRepository implements AppRepository {
   @override
   Future<void> upsertKnownDevice(EcosystemDevice device) async {
     if (!device.isSelf) _knownDevices[device.id] = device;
+  }
+
+  @override
+  Future<void> removeKnownDevice(String deviceId) async {
+    _knownDevices.remove(deviceId);
   }
 
   @override

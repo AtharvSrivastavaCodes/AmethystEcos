@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -6,6 +8,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/amethyst_backdrop.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
+import '../../../data/notifications/notification_service.dart';
 import '../../../state/ecosystem_controller.dart';
 import '../../devices/presentation/devices_page.dart';
 import '../../ecosystems/presentation/ecosystem_navigation.dart';
@@ -52,6 +55,7 @@ class _AppShellState extends State<AppShell> {
   EcosystemController? _controller;
   bool _shareSheetOpen = false;
   bool _shareSheetScheduled = false;
+  bool _routeScheduled = false;
 
   @override
   void initState() {
@@ -74,15 +78,68 @@ class _AppShellState extends State<AppShell> {
     final EcosystemController controller = EcosystemScope.read(context);
     if (!identical(controller, _controller)) {
       _controller?.removeListener(_maybeShowShareSheet);
+      _controller?.removeListener(_handlePendingRoute);
       _controller = controller;
       controller.addListener(_maybeShowShareSheet);
+      controller.addListener(_handlePendingRoute);
     }
   }
 
   @override
   void dispose() {
     _controller?.removeListener(_maybeShowShareSheet);
+    _controller?.removeListener(_handlePendingRoute);
     super.dispose();
+  }
+
+  /// Navigates when a native or in-app notification was tapped.
+  void _handlePendingRoute() {
+    if (!mounted || _routeScheduled) return;
+    final EcosystemController? controller = _controller;
+    if (controller == null || !controller.ready || controller.needsOnboarding) {
+      return;
+    }
+    final Map<String, Object?>? route = controller.takePendingRoute();
+    if (route == null) return;
+    _lastRequestedRoute = route;
+    _routeScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _routeScheduled = false;
+      if (!mounted) return;
+      final EcosystemController? active = _controller;
+      if (active == null) return;
+      _navigateForRoute(active);
+    });
+  }
+
+  Map<String, Object?>? _lastRequestedRoute;
+
+  void _navigateForRoute(EcosystemController controller) {
+    final Map<String, Object?>? route = _lastRequestedRoute;
+    _lastRequestedRoute = null;
+    if (route == null) return;
+    final String? target = route['target'] as String?;
+    if (target == NotificationTarget.invitations.name) {
+      _select(2);
+      return;
+    }
+    if (target == NotificationTarget.devices.name) {
+      _select(1);
+      return;
+    }
+    if (target == NotificationTarget.downloads.name) {
+      _select(0);
+      return;
+    }
+    final String? ecosystemId = route['ecosystemId'] as String?;
+    if (ecosystemId == null || controller.ecosystemById(ecosystemId) == null) {
+      return;
+    }
+    if (target == NotificationTarget.table.name) {
+      unawaited(openAmethystTable(context, ecosystemId));
+    } else if (target == NotificationTarget.ecosystem.name) {
+      unawaited(openEcosystem(context, ecosystemId));
+    }
   }
 
   /// Android share-sheet files wait here until the user picks an ecosystem.
@@ -139,41 +196,180 @@ class _AppShellState extends State<AppShell> {
         ? const Duration(milliseconds: 420)
         : Duration.zero;
 
+    final AppNotification? banner = controller.bannerNotification;
+
     return AmethystBackdrop(
       animate: controller.motionEnabled,
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        body: SafeArea(
-          child: Row(
-            children: [
-              if (wide) _SideRail(index: _index, onSelect: _select),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: switchDuration,
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder: (child, animation) {
-                    final Animation<Offset> slide = Tween<Offset>(
-                      begin: const Offset(0, 0.025),
-                      end: Offset.zero,
-                    ).animate(animation);
-                    return FadeTransition(
+      child: Stack(
+        children: [
+          Scaffold(
+            backgroundColor: Colors.transparent,
+            body: SafeArea(
+              child: Row(
+                children: [
+                  if (wide) _SideRail(index: _index, onSelect: _select),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: switchDuration,
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) {
+                        final Animation<Offset> slide = Tween<Offset>(
+                          begin: const Offset(0, 0.025),
+                          end: Offset.zero,
+                        ).animate(animation);
+                        return FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(position: slide, child: child),
+                        );
+                      },
+                      child: KeyedSubtree(
+                        key: ValueKey<int>(_index),
+                        child: _pageFor(_index),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            bottomNavigationBar: wide
+                ? null
+                : _BottomBar(index: _index, onSelect: _select),
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: IgnorePointer(
+                ignoring: banner == null,
+                child: Center(
+                  child: AnimatedSwitcher(
+                    duration: controller.motionEnabled
+                        ? const Duration(milliseconds: 280)
+                        : Duration.zero,
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, animation) => FadeTransition(
                       opacity: animation,
-                      child: SlideTransition(position: slide, child: child),
-                    );
-                  },
-                  child: KeyedSubtree(
-                    key: ValueKey<int>(_index),
-                    child: _pageFor(_index),
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0, -0.35),
+                          end: Offset.zero,
+                        ).animate(animation),
+                        child: child,
+                      ),
+                    ),
+                    child: banner == null
+                        ? const SizedBox.shrink(key: ValueKey('no-banner'))
+                        : Padding(
+                            key: ValueKey<String>(banner.key),
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                            child: _NotificationToast(
+                              notification: banner,
+                              onTap: controller.openBannerNotification,
+                              onDismiss: controller.dismissBannerNotification,
+                            ),
+                          ),
                   ),
                 ),
               ),
-            ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// In-app Amethyst toast that mirrors native system notifications.
+class _NotificationToast extends StatelessWidget {
+  const _NotificationToast({
+    required this.notification,
+    required this.onTap,
+    required this.onDismiss,
+  });
+
+  final AppNotification notification;
+  final VoidCallback onTap;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 460),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Ink(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xF21E1735), Color(0xF2151027)],
+              ),
+              border: Border.all(
+                color: AmethystColors.amethyst.withValues(alpha: 0.4),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: AmethystColors.amethystDeep.withValues(alpha: 0.45),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                const AmethystShard(size: 30),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        notification.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.titleSmall?.copyWith(
+                          fontSize: 13.5,
+                          color: AmethystColors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        notification.body,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.bodySmall?.copyWith(
+                          fontSize: 11.5,
+                          color: AmethystColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Dismiss',
+                  onPressed: onDismiss,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: AmethystColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-        bottomNavigationBar: wide
-            ? null
-            : _BottomBar(index: _index, onSelect: _select),
       ),
     );
   }

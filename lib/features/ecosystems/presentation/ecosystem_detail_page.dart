@@ -557,7 +557,7 @@ class _AddDevicesCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             available.isEmpty
-                ? 'No nearby devices to invite yet. Open AmethystEcos on another '
+                ? 'No nearby devices to invite yet. Open Amethyst Ecos on another '
                       'device on this Wi-Fi and scan again.'
                 : 'Invite one of the nearby devices to this ecosystem.',
             style: text.bodySmall?.copyWith(fontSize: 11.5),

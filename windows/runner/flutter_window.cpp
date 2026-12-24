@@ -5,6 +5,7 @@
 #include "file_drop_channel.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "network_info_channel.h"
+#include "notifications_channel.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -28,6 +29,9 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterNetworkInfoChannel(flutter_controller_->engine()->messenger());
+  notification_tray_ = RegisterNotificationsChannel(
+      flutter_controller_->engine()->messenger(),
+      flutter_controller_->view()->GetNativeWindow());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   drop_target_ = RegisterFileDropTarget(
       flutter_controller_->engine()->messenger(),
@@ -46,6 +50,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (notification_tray_ != nullptr) {
+    UnregisterNotificationsChannel(notification_tray_);
+    notification_tray_ = nullptr;
+  }
   if (drop_target_ != nullptr && flutter_controller_ &&
       flutter_controller_->view()) {
     UnregisterFileDropTarget(drop_target_,
@@ -53,6 +61,9 @@ void FlutterWindow::OnDestroy() {
     drop_target_ = nullptr;
   }
   if (flutter_controller_) {
+    // Detach the view before releasing the engine so a pending drop or
+    // platform callback cannot touch a half-destroyed controller.
+    flutter_controller_->engine()->SetNextFrameCallback(nullptr);
     flutter_controller_ = nullptr;
   }
 

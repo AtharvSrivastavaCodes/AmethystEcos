@@ -67,6 +67,11 @@ kotlin {
     }
 }
 
+dependencies {
+    // FileProvider shares downloaded files with the default viewer app.
+    implementation("androidx.core:core:1.13.1")
+}
+
 flutter {
     source = "../.."
 }

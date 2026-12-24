@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// The operating systems AmethystEcos currently targets.
+/// The operating systems Amethyst Ecos currently targets.
 enum AppPlatform { windows, linux, android, macos, web, unknown }
 
 extension AppPlatformInfo on AppPlatform {

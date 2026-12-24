@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/constants/app_info.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
@@ -83,11 +84,22 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     const Center(child: AmethystShard(size: 76)),
                     const SizedBox(height: 20),
                     Text(
-                      'Welcome to AmethystEcos',
+                      'Welcome to Amethyst Ecos',
                       textAlign: TextAlign.center,
                       style: text.headlineSmall,
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
+                    Text(
+                      AppInfo.tagline,
+                      textAlign: TextAlign.center,
+                      style: text.bodyMedium?.copyWith(
+                        color: AmethystColors.amethystLight,
+                        letterSpacing: 1.2,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
                     Text(
                       'Give this device a name. Other Amethyst devices on your '
                       'Wi-Fi will see it when they discover you.',
@@ -122,7 +134,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     ),
                     const SizedBox(height: 18),
                     GlowButton(
-                      label: 'Enter AmethystEcos',
+                      label: 'Enter Amethyst Ecos',
                       icon: Icons.auto_awesome_rounded,
                       expand: true,
                       busy: _busy,

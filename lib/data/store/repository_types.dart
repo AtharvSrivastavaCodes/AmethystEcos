@@ -24,6 +24,15 @@ class PersistedState {
   );
 }
 
+/// One locally read incoming message, used to resend read receipts after a
+/// reconnect.
+class LocalReadReceipt {
+  const LocalReadReceipt({required this.messageId, required this.senderId});
+
+  final String messageId;
+  final String senderId;
+}
+
 /// Metadata row for one stored message, used for indexes and sync cursors.
 class MessageMeta {
   const MessageMeta({
@@ -62,6 +71,22 @@ abstract interface class AppRepository {
     MessageStatus status,
   );
 
+  /// Persists the delivery/read receipt state of one message.
+  Future<void> updateMessageState(
+    String ecosystemId,
+    String messageId, {
+    required MessageStatus status,
+    required List<String> deliveredTo,
+    required List<String> readBy,
+  });
+
+  /// Incoming messages that [localDeviceId] has already read, so read receipts
+  /// can be sent again after the peer reconnects.
+  Future<List<LocalReadReceipt>> loadLocalReadReceipts(
+    String ecosystemId,
+    String localDeviceId,
+  );
+
   Future<List<ChatMessage>> loadLatest(
     String ecosystemId, {
     required String mineDeviceId,
@@ -92,6 +117,8 @@ abstract interface class AppRepository {
   Future<Map<String, int>> loadSyncCursors(String ecosystemId);
 
   Future<void> upsertKnownDevice(EcosystemDevice device);
+
+  Future<void> removeKnownDevice(String deviceId);
 
   Future<List<EcosystemDevice>> loadKnownDevices();
 

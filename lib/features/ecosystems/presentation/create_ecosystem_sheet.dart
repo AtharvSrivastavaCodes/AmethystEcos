@@ -204,7 +204,7 @@ class _CreateEcosystemSheetState extends State<_CreateEcosystemSheet> {
                                   ),
                                   const SizedBox(height: 3),
                                   Text(
-                                    'Open AmethystEcos on another device on this Wi-Fi. '
+                                    'Open Amethyst Ecos on another device on this Wi-Fi. '
                                     'You can also create the ecosystem now and invite it later.',
                                     textAlign: TextAlign.center,
                                     style: text.bodySmall?.copyWith(

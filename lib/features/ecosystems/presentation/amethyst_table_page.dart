@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/formatting.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../data/files/file_open_service.dart';
 import '../../../data/models/chat_message.dart';
 import '../../../data/models/ecosystem.dart';
 import '../../../data/models/file_attachment.dart';
@@ -255,34 +256,60 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
 
     final bool canLoadOlder = !controller.historyComplete(ecosystem.id);
 
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
-        child: messages.isEmpty
-            ? _EmptyTable(ecosystem: ecosystem)
-            : ListView.builder(
-                controller: _scroll,
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-                itemCount: messages.length + (canLoadOlder ? 1 : 0),
-                itemBuilder: (context, index) {
-                  if (canLoadOlder && index == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Center(
-                        child: Text(
-                          _loadingOlder
-                              ? 'Loading earlier messages…'
-                              : 'Scroll up for earlier messages',
-                          style: text.bodySmall?.copyWith(fontSize: 10.5),
-                        ),
-                      ),
-                    );
-                  }
-                  final ChatMessage message =
-                      messages[canLoadOlder ? index - 1 : index];
-                  return _MessageBubble(message: message);
-                },
+    if (messages.isEmpty) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: _EmptyTable(ecosystem: ecosystem),
+        ),
+      );
+    }
+
+    // The scroll viewport spans the full chat width so the scrollbar stays
+    // on the far-right edge. Each row re-creates the centered 900px column
+    // (16px side padding inside it) without changing the message layout.
+    return RawScrollbar(
+      controller: _scroll,
+      thumbVisibility: true,
+      interactive: true,
+      thickness: 6,
+      radius: const Radius.circular(99),
+      crossAxisMargin: 2,
+      mainAxisMargin: 2,
+      child: ListView.builder(
+        controller: _scroll,
+        padding: const EdgeInsets.fromLTRB(0, 12, 0, 18),
+        itemCount: messages.length + (canLoadOlder ? 1 : 0),
+        itemBuilder: (context, index) {
+          if (canLoadOlder && index == 0) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Center(
+                child: Text(
+                  _loadingOlder
+                      ? 'Loading earlier messages…'
+                      : 'Scroll up for earlier messages',
+                  style: text.bodySmall?.copyWith(fontSize: 10.5),
+                ),
               ),
+            );
+          }
+          final ChatMessage message =
+              messages[canLoadOlder ? index - 1 : index];
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 868),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: _MessageBubble(message: message),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -515,118 +542,164 @@ class _AttachmentCard extends StatelessWidget {
 
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 360),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _openFile(context, controller, attachment),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: iconColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  _fileIcon(attachment.category),
-                  size: 21,
-                  color: iconColor,
-                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: iconColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      _fileIcon(attachment.category),
+                      size: 21,
+                      color: iconColor,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          attachment.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodyMedium?.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: AmethystColors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$typeLabel · ${Format.fileSize(attachment.size)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodySmall?.copyWith(
+                            fontSize: 10.5,
+                            color: AmethystColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              const SizedBox(height: 9),
+              if (!local && phase == DownloadPhase.downloading)
+                _downloadProgress(context, controller, attachment, state)
+              else if (!local && phase == DownloadPhase.failed)
+                _downloadFailure(context, controller, attachment, state)
+              else if (local)
+                Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      attachment.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodyMedium?.copyWith(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: AmethystColors.textPrimary,
-                      ),
+                    const Icon(
+                      Icons.check_circle_rounded,
+                      size: 14,
+                      color: AmethystColors.success,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$typeLabel · ${Format.fileSize(attachment.size)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall?.copyWith(
-                        fontSize: 10.5,
-                        color: AmethystColors.textSecondary,
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Tooltip(
+                        message: state?.savedPath ?? '',
+                        child: Text(
+                          message.mine
+                              ? 'Shared · available on this device'
+                              : state?.savedPath != null
+                              ? 'Saved to downloads'
+                              : 'Available on this device',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodySmall?.copyWith(
+                            fontSize: 10.5,
+                            color: AmethystColors.textSecondary,
+                          ),
+                        ),
                       ),
                     ),
                   ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 9),
-          if (!local && phase == DownloadPhase.downloading)
-            _downloadProgress(context, controller, attachment, state)
-          else if (!local && phase == DownloadPhase.failed)
-            _downloadFailure(context, controller, attachment, state)
-          else if (local)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(
-                  Icons.check_circle_rounded,
-                  size: 14,
-                  color: AmethystColors.success,
-                ),
-                const SizedBox(width: 5),
-                Flexible(
-                  child: Tooltip(
-                    message: state?.savedPath ?? '',
-                    child: Text(
-                      message.mine
-                          ? 'Shared · available on this device'
-                          : state?.savedPath != null
-                          ? 'Saved to downloads'
-                          : 'Available on this device',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.bodySmall?.copyWith(
-                        fontSize: 10.5,
-                        color: AmethystColors.textSecondary,
+                )
+              else
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () =>
+                        unawaited(_openFile(context, controller, attachment)),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
                       ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: AmethystColors.amethystLight,
+                    ),
+                    icon: const Icon(Icons.download_rounded, size: 16),
+                    label: const Text(
+                      'Download & open',
+                      style: TextStyle(fontSize: 11.5),
                     ),
                   ),
                 ),
-              ],
-            )
-          else
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () => unawaited(
-                  controller.downloadFile(
-                    message.ecosystemId,
-                    attachment.fileId,
-                  ),
-                ),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  foregroundColor: AmethystColors.amethystLight,
-                ),
-                icon: const Icon(Icons.download_rounded, size: 16),
-                label: const Text('Download', style: TextStyle(fontSize: 11.5)),
-              ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
+  }
+
+  /// Opens the file directly: downloads it to Downloads first when needed,
+  /// and asks for confirmation before launching a runnable file type.
+  Future<void> _openFile(
+    BuildContext context,
+    EcosystemController controller,
+    FileAttachment attachment,
+  ) async {
+    if (FileOpenService.isDangerous(attachment.name)) {
+      final bool? confirmed = await showDialog<bool>(
+        context: context,
+        builder: (BuildContext dialogContext) => AlertDialog(
+          title: const Text('Open this file?'),
+          content: Text(
+            '${attachment.name} can run code or change this device. '
+            'Open it only if you trust the sender.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Open anyway'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    final String? error = await controller.openSharedFile(
+      message.ecosystemId,
+      attachment.fileId,
+    );
+    if (error != null && context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error)));
+    }
   }
 
   Widget _downloadProgress(
@@ -904,24 +977,28 @@ class _DeliveryIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return switch (status) {
-      MessageStatus.queued => const Tooltip(
-        message: 'Waiting for a connection',
+      MessageStatus.queued || MessageStatus.sent => const Tooltip(
+        message: 'Waiting for delivery',
         child: Icon(
           Icons.schedule_rounded,
           size: 11,
           color: AmethystColors.textMuted,
         ),
       ),
-      MessageStatus.sent => const Tooltip(
-        message: 'Sent',
+      MessageStatus.delivered => const Tooltip(
+        message: 'Delivered',
         child: Icon(
-          Icons.check_rounded,
+          Icons.done_all_rounded,
           size: 12,
           color: AmethystColors.textMuted,
         ),
       ),
-      MessageStatus.delivered => const Tooltip(
-        message: 'Delivered',
+      MessageStatus.seen => const Tooltip(
+        message: 'Seen',
+        child: Icon(Icons.check_rounded, size: 12, color: AmethystColors.glint),
+      ),
+      MessageStatus.seenAll => const Tooltip(
+        message: 'Seen by everyone',
         child: Icon(
           Icons.done_all_rounded,
           size: 12,

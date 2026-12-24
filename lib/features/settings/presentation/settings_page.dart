@@ -3,13 +3,16 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/constants/app_info.dart';
 import '../../../core/platform/app_platform.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../shared/widgets/amethyst_backdrop.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
+import '../../../shared/widgets/glow_button.dart';
 import '../../../shared/widgets/page_layout.dart';
 import '../../../shared/widgets/prompt_dialog.dart';
 import '../../../shared/widgets/section_header.dart';
 import '../../../shared/widgets/status_chip.dart';
 import '../../../state/ecosystem_controller.dart';
+import '../../splash/presentation/welcome_page.dart';
 
 /// App preferences, local identity and build information.
 class SettingsPage extends StatelessWidget {
@@ -270,10 +273,15 @@ class SettingsPage extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(AppInfo.name, style: text.titleLarge),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 4),
                         Text(
-                          AppInfo.taglineLong,
-                          style: text.bodySmall?.copyWith(fontSize: 12),
+                          AppInfo.tagline,
+                          style: text.bodyMedium?.copyWith(
+                            fontSize: 12.5,
+                            color: AmethystColors.amethystLight,
+                            fontWeight: FontWeight.w500,
+                            letterSpacing: 0.4,
+                          ),
                         ),
                       ],
                     ),
@@ -289,10 +297,24 @@ class SettingsPage extends StatelessWidget {
               _InfoRow(label: 'Packages', value: distributionTargets),
               const SizedBox(height: 6),
               Text(
+                AppInfo.philosophy,
+                textAlign: TextAlign.center,
+                style: text.bodySmall?.copyWith(fontSize: 11.5),
+              ),
+              const SizedBox(height: 6),
+              Text(
                 'Local first: ecosystems, invitations and Amethyst Table history '
                 'live on this device. No account, no cloud.',
                 textAlign: TextAlign.center,
                 style: text.bodySmall?.copyWith(fontSize: 11),
+              ),
+              const SizedBox(height: 14),
+              GlowButton(
+                label: 'Replay welcome',
+                icon: Icons.auto_awesome_rounded,
+                variant: GlowButtonVariant.ghost,
+                compact: true,
+                onPressed: () => _openWelcome(context),
               ),
             ],
           ),
@@ -355,6 +377,21 @@ class _SettingsToggle extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _openWelcome(BuildContext context) {
+  final bool animate = EcosystemScope.read(context).motionEnabled;
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (BuildContext routeContext) => AmethystBackdrop(
+        animate: animate,
+        child: WelcomePage(
+          isReplay: true,
+          onComplete: () => Navigator.of(routeContext).maybePop(),
+        ),
+      ),
+    ),
+  );
 }
 
 Future<void> _renameDevice(

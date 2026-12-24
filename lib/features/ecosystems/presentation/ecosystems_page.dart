@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/formatting.dart';
 import '../../../core/platform/app_platform.dart';
+import '../../../core/constants/app_info.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../data/models/ecosystem.dart';
 import '../../../data/models/invitation.dart';
@@ -556,6 +557,16 @@ class _EmptyEcosystems extends StatelessWidget {
                 fontSize: 12.5,
                 color: AmethystColors.textSecondary,
               ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            AppInfo.tagline,
+            textAlign: TextAlign.center,
+            style: text.bodySmall?.copyWith(
+              fontSize: 12,
+              color: AmethystColors.amethystLight,
+              letterSpacing: 0.6,
             ),
           ),
           const SizedBox(height: 20),

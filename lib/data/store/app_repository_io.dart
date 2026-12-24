@@ -51,7 +51,7 @@ class _SqliteAppRepository implements AppRepository {
   final Directory directory;
   final Database _db;
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
 
   @override
   File get identityFile => File('${directory.path}/identity.json');
@@ -69,7 +69,7 @@ class _SqliteAppRepository implements AppRepository {
     if (current > schemaVersion) {
       throw StateError(
         'This database was written by a newer version ($current > '
-        '$schemaVersion). Update AmethystEcos before opening it.',
+        '$schemaVersion). Update Amethyst Ecos before opening it.',
       );
     }
     if (current == schemaVersion) return;
@@ -83,10 +83,42 @@ class _SqliteAppRepository implements AppRepository {
         _db.execute('ROLLBACK');
         rethrow;
       }
+    }
+    if (current < 2) {
+      _migrateToV2();
+    }
+    if (current < 1) {
       // Import in its own transactions, then record the version. If the
       // import fails, the next start retries it without dropping data.
       _importLegacyFiles();
+    }
+    if (current < schemaVersion) {
       _db.execute('PRAGMA user_version = $schemaVersion');
+    }
+  }
+
+  /// Schema version 2 adds per-message delivery and read receipt state.
+  /// Columns are added only when missing, so a retried upgrade is safe.
+  void _migrateToV2() {
+    final Set<String> columns = {
+      for (final Row row in _db.select('PRAGMA table_info(messages)'))
+        row['name'] as String,
+    };
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      if (!columns.contains('delivered_to')) {
+        _db.execute('ALTER TABLE messages ADD COLUMN delivered_to TEXT');
+      }
+      if (!columns.contains('read_by')) {
+        _db.execute('ALTER TABLE messages ADD COLUMN read_by TEXT');
+      }
+      if (!columns.contains('recipients')) {
+        _db.execute('ALTER TABLE messages ADD COLUMN recipients TEXT');
+      }
+      _db.execute('COMMIT');
+    } on Object {
+      _db.execute('ROLLBACK');
+      rethrow;
     }
   }
 
@@ -504,8 +536,9 @@ class _SqliteAppRepository implements AppRepository {
     _db.execute(
       'INSERT OR IGNORE INTO messages '
       '(message_id, ecosystem_id, sender_id, sender_name, seq, kind, body, '
-      'created_at, protocol_version, status) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'created_at, protocol_version, status, delivered_to, read_by, '
+      'recipients) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         message.id,
         message.ecosystemId,
@@ -521,6 +554,9 @@ class _SqliteAppRepository implements AppRepository {
         message.createdAt.millisecondsSinceEpoch,
         message.protocolVersion,
         message.status.name,
+        jsonEncode(message.deliveredTo.toList()),
+        jsonEncode(message.readBy.toList()),
+        jsonEncode(message.recipients),
       ],
     );
   }
@@ -546,6 +582,64 @@ class _SqliteAppRepository implements AppRepository {
       'AND message_id = ?',
       [status.name, ecosystemId, messageId],
     );
+  }
+
+  @override
+  Future<void> updateMessageState(
+    String ecosystemId,
+    String messageId, {
+    required MessageStatus status,
+    required List<String> deliveredTo,
+    required List<String> readBy,
+  }) async {
+    _db.execute(
+      'UPDATE messages SET status = ?, delivered_to = ?, read_by = ? '
+      'WHERE ecosystem_id = ? AND message_id = ?',
+      [
+        status.name,
+        jsonEncode(deliveredTo),
+        jsonEncode(readBy),
+        ecosystemId,
+        messageId,
+      ],
+    );
+  }
+
+  @override
+  Future<List<LocalReadReceipt>> loadLocalReadReceipts(
+    String ecosystemId,
+    String localDeviceId,
+  ) async {
+    final List<LocalReadReceipt> receipts = [];
+    for (final Row row in _db.select(
+      'SELECT message_id, sender_id, read_by FROM messages '
+      'WHERE ecosystem_id = ? AND sender_id != ?',
+      [ecosystemId, localDeviceId],
+    )) {
+      final List<String> readBy = _stringList(row['read_by']);
+      if (!readBy.contains(localDeviceId)) continue;
+      receipts.add(
+        LocalReadReceipt(
+          messageId: row['message_id'] as String,
+          senderId: row['sender_id'] as String,
+        ),
+      );
+    }
+    return receipts;
+  }
+
+  static List<String> _stringList(Object? raw) {
+    if (raw is! String || raw.isEmpty) return const [];
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return [
+        for (final Object? item in decoded)
+          if (item is String && item.isNotEmpty) item,
+      ];
+    } on Object {
+      return const [];
+    }
   }
 
   /// Newest [limit] messages, oldest first.
@@ -712,6 +806,9 @@ class _SqliteAppRepository implements AppRepository {
       mine: row['sender_id'] == mineDeviceId,
       seq: row['seq'] as int,
       protocolVersion: row['protocol_version'] as int,
+      recipients: _stringList(row['recipients']),
+      deliveredTo: _stringList(row['delivered_to']).toSet(),
+      readBy: _stringList(row['read_by']).toSet(),
     );
   }
 
@@ -741,6 +838,11 @@ class _SqliteAppRepository implements AppRepository {
         device.port,
       ],
     );
+  }
+
+  @override
+  Future<void> removeKnownDevice(String deviceId) async {
+    _db.execute('DELETE FROM known_devices WHERE device_id = ?', [deviceId]);
   }
 
   @override

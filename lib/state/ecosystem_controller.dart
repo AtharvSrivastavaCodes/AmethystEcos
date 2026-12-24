@@ -7,8 +7,10 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import '../core/platform/app_platform.dart';
+import '../data/files/file_open_service.dart';
 import '../data/files/file_transfer_service.dart';
 import '../data/files/incoming_share.dart';
+import '../data/notifications/notification_service.dart';
 import '../data/identity/local_identity.dart';
 import '../data/identity/secret_store.dart';
 import '../data/models/chat_message.dart';
@@ -81,6 +83,21 @@ class EcosystemController extends ChangeNotifier {
   final Map<String, _StartWaiter> _startWaiters = {};
   final Map<String, Map<String, Set<String>>> _peerFiles = {};
   bool _incomingShareListener = false;
+  bool _notificationListener = false;
+
+  // Files opened automatically after their download completes.
+  final Map<String, Completer<String?>> _downloadWaiters = {};
+  // Last saved Downloads path per ecosystem|file, persisted across restarts.
+  final Map<String, String> _downloadPaths = {};
+
+  // Devices the user removed from this app. They stay blocked across restarts.
+  final Set<String> _removedDevices = {};
+
+  // In-app toast and deduplication for notification events.
+  AppNotification? _bannerNotification;
+  Timer? _bannerTimer;
+  final Map<String, DateTime> _lastNotificationAt = {};
+  Map<String, Object?>? _pendingRoute;
 
   bool _ready = false;
   bool _initializing = false;
@@ -92,6 +109,7 @@ class EcosystemController extends ChangeNotifier {
   bool _motionEnabled = true;
   bool _notificationsEnabled = false;
   bool _onboarded = false;
+  bool _welcomed = false;
   String? _lastEcosystemId;
   Timer? _invitationTimer;
   Future<void> _saveChain = Future<void>.value();
@@ -110,6 +128,11 @@ class EcosystemController extends ChangeNotifier {
 
   /// True on first launch until the user confirms a device display name.
   bool get needsOnboarding => _ready && _error == null && !_onboarded;
+
+  /// True on first launch until the opening welcome was shown or skipped.
+  /// Existing users who already finished onboarding keep their saved state.
+  bool get needsWelcome =>
+      _ready && _error == null && !_onboarded && !_welcomed;
 
   /// The ecosystem the user opened most recently, restored on the next start.
   String? get lastEcosystemId => _lastEcosystemId;
@@ -217,14 +240,40 @@ class EcosystemController extends ChangeNotifier {
   List<IncomingShareFile> get pendingSharedFiles =>
       List<IncomingShareFile>.unmodifiable(_pendingShares);
 
-  /// Where verified downloads are saved on this device.
+  /// Where verified downloads are saved on this device (the system Downloads
+  /// directory on production builds).
   String? get downloadsPath => _files?.downloadRoot.path;
 
+  /// The toast currently shown inside the app, or null.
+  AppNotification? get bannerNotification => _bannerNotification;
+
+  bool isDeviceRemoved(String id) => _removedDevices.contains(id);
+
+  /// Returns and clears a navigation request created by a notification click.
+  Map<String, Object?>? takePendingRoute() {
+    final Map<String, Object?>? route = _pendingRoute;
+    _pendingRoute = null;
+    return route;
+  }
+
   // ------------------------------------------------------------ lifecycle
+
+  static const Duration _shutdownTimeout = Duration(seconds: 3);
 
   Future<void> _resetRuntimeState() async {
     _invitationTimer?.cancel();
     _invitationTimer = null;
+    _bannerTimer?.cancel();
+    _bannerTimer = null;
+    _bannerNotification = null;
+    _pendingRoute = null;
+    _lastNotificationAt.clear();
+    for (final Completer<String?> waiter in _downloadWaiters.values) {
+      if (!waiter.isCompleted) waiter.complete(null);
+    }
+    _downloadWaiters.clear();
+    _downloadPaths.clear();
+    _removedDevices.clear();
     await _meshSubscription?.cancel();
     _meshSubscription = null;
     final LanMesh? mesh = _mesh;
@@ -249,6 +298,7 @@ class EcosystemController extends ChangeNotifier {
     _motionEnabled = true;
     _notificationsEnabled = false;
     _onboarded = false;
+    _welcomed = false;
     _lastEcosystemId = null;
     _scanning = false;
     _notice = null;
@@ -257,8 +307,9 @@ class EcosystemController extends ChangeNotifier {
 
   /// Stops active file work without deleting verified shared files.
   void _resetFileTransfers() {
+    final FileTransferService? files = _files;
     for (final _ReceiveTransfer receive in _receives.values) {
-      unawaited(_abortReceiveQuietly(receive));
+      unawaited(_abortReceiveQuietly(receive, files));
     }
     _receives.clear();
     for (final _ServeTransfer serve in _serves.values) {
@@ -278,9 +329,12 @@ class EcosystemController extends ChangeNotifier {
     _files = null;
   }
 
-  Future<void> _abortReceiveQuietly(_ReceiveTransfer receive) async {
+  Future<void> _abortReceiveQuietly(
+    _ReceiveTransfer receive,
+    FileTransferService? files,
+  ) async {
     try {
-      await _files?.abortReceive(receive.session, removePartial: false);
+      await files?.abortReceive(receive.session, removePartial: false);
     } on Object {
       // Shutting down; the partial file is harmless in the temp folder.
     }
@@ -319,6 +373,22 @@ class EcosystemController extends ChangeNotifier {
       _motionEnabled = state.settings['motion'] as bool? ?? true;
       _notificationsEnabled = state.settings['notifications'] as bool? ?? false;
       _onboarded = state.settings['onboarded'] as bool? ?? false;
+      _welcomed = state.settings['welcomed'] as bool? ?? false;
+      final Object? removedRaw = state.settings['removedDevices'];
+      if (removedRaw is List) {
+        for (final Object? item in removedRaw) {
+          if (item is String && item.isNotEmpty) _removedDevices.add(item);
+        }
+      }
+      final Object? downloadPathsRaw = state.settings['downloadPaths'];
+      if (downloadPathsRaw is Map) {
+        for (final MapEntry<Object?, Object?> entry
+            in downloadPathsRaw.entries) {
+          if (entry.key is String && entry.value is String) {
+            _downloadPaths[entry.key! as String] = entry.value! as String;
+          }
+        }
+      }
       final Object? lastId = state.settings['lastEcosystemId'];
       _lastEcosystemId = lastId is String && _ecosystems.containsKey(lastId)
           ? lastId
@@ -337,6 +407,7 @@ class EcosystemController extends ChangeNotifier {
       if (enableMesh && !kIsWeb) {
         final LanMesh mesh =
             meshBuilder?.call(identity) ?? LanMesh(identity: identity);
+        mesh.setBlockedDevices(_removedDevices);
         _mesh = mesh;
         _meshSubscription = mesh.events.listen(_onMeshEvent);
         try {
@@ -349,6 +420,9 @@ class EcosystemController extends ChangeNotifier {
       if (!kIsWeb && Platform.isAndroid) {
         await _listenForIncomingShares();
       }
+      if (!kIsWeb) {
+        _listenForNotificationRoutes();
+      }
       _invitationTimer = Timer.periodic(
         const Duration(seconds: 45),
         (_) => _pruneExpiredInvitations(),
@@ -356,7 +430,7 @@ class EcosystemController extends ChangeNotifier {
       _ready = true;
     } on Object catch (error) {
       await _resetRuntimeState();
-      _error = 'Could not start AmethystEcos: $error';
+      _error = 'Could not start Amethyst Ecos: $error';
       _ready = true;
       final AppRepository? failed = _repository;
       _repository = null;
@@ -459,6 +533,14 @@ class EcosystemController extends ChangeNotifier {
     return true;
   }
 
+  /// Marks the opening welcome as done so it is not shown on every launch.
+  void completeWelcome() {
+    if (_welcomed) return;
+    _welcomed = true;
+    _persist();
+    _notify();
+  }
+
   /// Remembers which ecosystem workspace was opened last.
   void markEcosystemOpened(String ecosystemId) {
     if (!_ecosystems.containsKey(ecosystemId)) return;
@@ -515,6 +597,7 @@ class EcosystemController extends ChangeNotifier {
     if (_disposed) return;
     switch (event) {
       case MeshPeerSeen(:final DiscoveredPeer peer):
+        if (_removedDevices.contains(peer.id)) return;
         final EcosystemDevice device = peer.toDevice();
         final EcosystemDevice? previous = _peers[peer.id];
         final DeviceStatus? previousStatus = previous?.status;
@@ -542,6 +625,10 @@ class EcosystemController extends ChangeNotifier {
         }
         _notify();
       case MeshPeerConnected(:final EcosystemDevice device):
+        if (_removedDevices.contains(device.id)) {
+          _mesh?.blockDevice(device.id);
+          return;
+        }
         _peers[device.id] = device.copyWith(lastSeen: DateTime.now());
         final EcosystemDevice connected = _peers[device.id]!;
         _peerFiles[device.id] = {};
@@ -673,6 +760,58 @@ class EcosystemController extends ChangeNotifier {
     await _broadcastMembership(updated);
   }
 
+  /// Removes a device from this app's device list and revokes its trust.
+  ///
+  /// Scope: this forgets the device from this app's connections. The active
+  /// session is closed and the device is blocked from reconnecting with old
+  /// credentials. Ecosystems created by this device also remove it as a
+  /// member, which is announced to the remaining members. Ecosystems created
+  /// by another device keep their history untouched; the removed device simply
+  /// cannot reconnect to this app. This device itself cannot be removed.
+  Future<bool> removeDevice(String targetDeviceId) async {
+    if (targetDeviceId.isEmpty || targetDeviceId == deviceId) return false;
+    final bool present =
+        _peers.containsKey(targetDeviceId) ||
+        _ecosystems.values.any(
+          (Ecosystem ecosystem) => ecosystem.contains(targetDeviceId),
+        );
+    if (!present) return false;
+    _removedDevices.add(targetDeviceId);
+    _peers.remove(targetDeviceId);
+    _peerFiles.remove(targetDeviceId);
+    _mesh?.blockDevice(targetDeviceId);
+    try {
+      await _repository?.removeKnownDevice(targetDeviceId);
+    } on Object {
+      // The in-memory block still applies; the row is pruned later.
+    }
+    _invitations.removeWhere(
+      (Invitation invitation) => invitation.isIncoming
+          ? invitation.fromDeviceId == targetDeviceId
+          : invitation.toDeviceId == targetDeviceId,
+    );
+    bool changed = true;
+    for (final Ecosystem ecosystem in List<Ecosystem>.of(_ecosystems.values)) {
+      if (ecosystem.createdBy != deviceId ||
+          !ecosystem.contains(deviceId) ||
+          !ecosystem.contains(targetDeviceId)) {
+        continue;
+      }
+      final Ecosystem updated = ecosystem.withMembership(
+        List<EcosystemMember>.unmodifiable(
+          ecosystem.members.where(
+            (EcosystemMember member) => member.deviceId != targetDeviceId,
+          ),
+        ),
+      );
+      _ecosystems[ecosystem.id] = updated;
+      await _broadcastMembership(updated);
+    }
+    _persist();
+    _notify();
+    return changed;
+  }
+
   Future<void> leaveEcosystem(String ecosystemId) async {
     final Ecosystem? ecosystem = _ecosystems[ecosystemId];
     if (ecosystem == null) return;
@@ -794,6 +933,7 @@ class EcosystemController extends ChangeNotifier {
     if (visible) {
       _visibleTables.add(ecosystemId);
       markRead(ecosystemId);
+      unawaited(_markVisibleMessagesRead(ecosystemId));
     } else {
       _visibleTables.remove(ecosystemId);
     }
@@ -824,6 +964,9 @@ class EcosystemController extends ChangeNotifier {
     _loadedTables.add(ecosystemId);
     _historyComplete[ecosystemId] = page.length < 60;
     _notify();
+    if (_visibleTables.contains(ecosystemId)) {
+      await _markVisibleMessagesRead(ecosystemId);
+    }
   }
 
   Future<void> loadOlder(String ecosystemId) async {
@@ -845,6 +988,9 @@ class EcosystemController extends ChangeNotifier {
       _messages[ecosystemId] = [...older, ...current];
     }
     _notify();
+    if (_visibleTables.contains(ecosystemId)) {
+      await _markVisibleMessagesRead(ecosystemId);
+    }
   }
 
   Future<void> _ensureIndex(String ecosystemId) async {
@@ -902,6 +1048,10 @@ class EcosystemController extends ChangeNotifier {
     }
 
     await _ensureIndex(ecosystemId);
+    final List<String> recipients = [
+      for (final EcosystemMember member in ecosystem.members)
+        if (member.deviceId != deviceId) member.deviceId,
+    ];
     final ChatMessage message = ChatMessage(
       id: 'msg_${Wire.randomNonce(10)}',
       ecosystemId: ecosystemId,
@@ -913,6 +1063,7 @@ class EcosystemController extends ChangeNotifier {
       mine: true,
       seq: _nextSequence(ecosystemId, deviceId),
       protocolVersion: Wire.version,
+      recipients: List<String>.unmodifiable(recipients),
     );
 
     // Persist before transmission so a failed send never loses the message.
@@ -926,10 +1077,6 @@ class EcosystemController extends ChangeNotifier {
     _unread[ecosystemId] = 0;
     _notify();
 
-    final List<String> recipients = [
-      for (final EcosystemMember member in ecosystem.members)
-        if (member.deviceId != deviceId) member.deviceId,
-    ];
     final List<String> reached =
         await _mesh?.broadcast(recipients, 'msg', _messageBody(message)) ??
         const [];
@@ -940,6 +1087,43 @@ class EcosystemController extends ChangeNotifier {
           ? MessageStatus.sent
           : MessageStatus.queued,
     );
+  }
+
+  static int _statusRank(MessageStatus status) => switch (status) {
+    MessageStatus.queued => 0,
+    MessageStatus.sent => 1,
+    MessageStatus.delivered => 2,
+    MessageStatus.seen => 3,
+    MessageStatus.seenAll => 4,
+  };
+
+  /// Derives the visible receipt state from the intended recipient snapshot.
+  ///
+  /// The sender is never counted, a one-to-one table uses one blue tick for
+  /// seen, and a group uses one blue tick until every member has seen it.
+  static MessageStatus _deriveStatus(ChatMessage message) {
+    final Set<String> recipients = {
+      for (final String id in message.recipients)
+        if (id != message.senderId) id,
+    };
+    if (recipients.isEmpty) {
+      return message.status == MessageStatus.queued
+          ? MessageStatus.sent
+          : message.status;
+    }
+    final Set<String> read = message.readBy.intersection(recipients);
+    final Set<String> delivered = message.deliveredTo.intersection(recipients);
+    final MessageStatus base = delivered.length >= recipients.length
+        ? MessageStatus.delivered
+        : (message.status == MessageStatus.queued
+              ? MessageStatus.queued
+              : MessageStatus.sent);
+    if (read.isNotEmpty) {
+      if (recipients.length <= 1) return MessageStatus.seen;
+      if (read.length >= recipients.length) return MessageStatus.seenAll;
+      return MessageStatus.seen;
+    }
+    return base;
   }
 
   Future<void> _setStatus(
@@ -954,14 +1138,148 @@ class EcosystemController extends ChangeNotifier {
     }
     final int index = messages.indexWhere((ChatMessage m) => m.id == messageId);
     if (index < 0) return;
-    if (messages[index].status == status) return;
+    final ChatMessage current = messages[index];
+    if (current.status == status) return;
+    // A late "sent" update must never downgrade a receipt that already
+    // arrived from a peer.
+    if (_statusRank(status) < _statusRank(current.status)) return;
     await _repository?.updateMessageStatus(ecosystemId, messageId, status);
     _messages[ecosystemId] = [
       ...messages.sublist(0, index),
-      messages[index].copyWith(status: status),
+      current.copyWith(status: status),
       ...messages.sublist(index + 1),
     ];
     _notify();
+  }
+
+  /// Adds a delivery or read acknowledgement for one message and persists the
+  /// new receipt state. Idempotent: repeating the same acknowledgement is a
+  /// no-op.
+  Future<void> _applyReceipt(
+    String ecosystemId,
+    String messageId, {
+    String? deliveredBy,
+    String? readBy,
+  }) async {
+    final List<ChatMessage>? messages = _messages[ecosystemId];
+    if (messages == null) return;
+    final int index = messages.indexWhere((ChatMessage m) => m.id == messageId);
+    if (index < 0) return;
+    final ChatMessage current = messages[index];
+    if (!current.mine) return;
+    final Set<String> delivered = {...current.deliveredTo};
+    final Set<String> read = {...current.readBy};
+    bool changed = false;
+    if (deliveredBy != null && delivered.add(deliveredBy)) changed = true;
+    if (readBy != null) {
+      if (read.add(readBy)) changed = true;
+      if (delivered.add(readBy)) changed = true;
+    }
+    if (!changed) return;
+    final ChatMessage next = current.copyWith(
+      deliveredTo: Set<String>.unmodifiable(delivered),
+      readBy: Set<String>.unmodifiable(read),
+    );
+    final MessageStatus derived = _deriveStatus(next);
+    final ChatMessage updated = next.copyWith(status: derived);
+    await _repository?.updateMessageState(
+      ecosystemId,
+      messageId,
+      status: derived,
+      deliveredTo: updated.deliveredTo.toList(),
+      readBy: updated.readBy.toList(),
+    );
+    _messages[ecosystemId] = [
+      ...messages.sublist(0, index),
+      updated,
+      ...messages.sublist(index + 1),
+    ];
+    _notify();
+  }
+
+  /// Sends read receipts for loaded incoming messages once the user really
+  /// views the table. Messages that arrive in the background are never marked
+  /// as seen here.
+  Future<void> _markVisibleMessagesRead(String ecosystemId) async {
+    if (!_visibleTables.contains(ecosystemId)) return;
+    if (!_loadedTables.contains(ecosystemId)) return;
+    final List<ChatMessage>? current = _messages[ecosystemId];
+    if (current == null || current.isEmpty) return;
+    final Map<String, List<String>> bySender = {};
+    List<ChatMessage>? updated;
+    for (int i = 0; i < current.length; i++) {
+      final ChatMessage message = current[i];
+      if (message.mine || message.senderId == deviceId) continue;
+      if (message.readBy.contains(deviceId)) continue;
+      bySender.putIfAbsent(message.senderId, () => []).add(message.id);
+      updated ??= List<ChatMessage>.of(current);
+      final ChatMessage next = message.copyWith(
+        readBy: Set<String>.unmodifiable({...message.readBy, deviceId}),
+      );
+      updated[i] = next;
+      await _repository?.updateMessageState(
+        ecosystemId,
+        message.id,
+        status: next.status,
+        deliveredTo: next.deliveredTo.toList(),
+        readBy: next.readBy.toList(),
+      );
+    }
+    if (updated == null) return;
+    _messages[ecosystemId] = updated;
+    for (final MapEntry<String, List<String>> entry in bySender.entries) {
+      await _mesh?.send(entry.key, 'read', {
+        'ecosystemId': ecosystemId,
+        'messageIds': entry.value,
+      });
+    }
+    _notify();
+  }
+
+  /// Re-sends delivery and read receipts after a peer reconnects, so a sender
+  /// that was offline sees the status that was recorded locally.
+  Future<void> _sendReceiptsTo(String peerId) async {
+    final AppRepository? repository = _repository;
+    final LanMesh? mesh = _mesh;
+    if (repository == null || mesh == null) return;
+    for (final Ecosystem ecosystem in _ecosystems.values) {
+      if (!ecosystem.contains(deviceId) || !ecosystem.contains(peerId)) {
+        continue;
+      }
+      final List<MessageMeta> index = await repository.loadMessageIndex(
+        ecosystem.id,
+      );
+      final List<String> incoming = [
+        for (final MessageMeta meta in index)
+          if (meta.senderId == peerId) meta.id,
+      ];
+      for (int i = 0; i < incoming.length; i += 200) {
+        final List<String> batch = incoming.sublist(
+          i,
+          i + 200 > incoming.length ? incoming.length : i + 200,
+        );
+        await mesh.send(peerId, 'ack', {
+          'ecosystemId': ecosystem.id,
+          'messageIds': batch,
+        });
+      }
+      final List<LocalReadReceipt> receipts = await repository
+          .loadLocalReadReceipts(ecosystem.id, deviceId);
+      final List<String> read = [
+        for (final LocalReadReceipt receipt in receipts)
+          if (receipt.senderId == peerId) receipt.messageId,
+      ];
+      for (int i = 0; i < read.length; i += 200) {
+        final List<String> batch = read.sublist(
+          i,
+          i + 200 > read.length ? read.length : i + 200,
+        );
+        await mesh.send(peerId, 'read', {
+          'ecosystemId': ecosystem.id,
+          'messageIds': batch,
+        });
+      }
+    }
   }
 
   // ---------------------------------------------------------------- settings
@@ -980,11 +1298,84 @@ class EcosystemController extends ChangeNotifier {
     _notify();
   }
 
-  void setNotificationsEnabled(bool value) {
+  Future<void> setNotificationsEnabled(bool value) async {
     if (_notificationsEnabled == value) return;
     _notificationsEnabled = value;
     _persist();
     _notify();
+    if (value && !kIsWeb) {
+      final bool granted = await NotificationService.requestPermission();
+      if (!granted && !_disposed) {
+        _notice =
+            'System notifications are not allowed. In-app banners still work.';
+        _notify();
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ notifications
+
+  void _listenForNotificationRoutes() {
+    if (!_notificationListener) {
+      NotificationService.listen(_onNotificationRoute);
+      _notificationListener = true;
+    }
+    unawaited(
+      NotificationService.consumeInitialRoute().then((route) {
+        if (route != null && !_disposed) _onNotificationRoute(route);
+      }),
+    );
+  }
+
+  void _onNotificationRoute(Map<String, Object?> route) {
+    if (_disposed) return;
+    _pendingRoute = route;
+    _bannerNotification = null;
+    _bannerTimer?.cancel();
+    _notify();
+  }
+
+  /// Opens the route of the toast the user tapped inside the app.
+  void openBannerNotification() {
+    final AppNotification? notification = _bannerNotification;
+    if (notification == null) return;
+    _bannerNotification = null;
+    _bannerTimer?.cancel();
+    _pendingRoute = notification.toRoute();
+    _notify();
+  }
+
+  void dismissBannerNotification() {
+    if (_bannerNotification == null) return;
+    _bannerTimer?.cancel();
+    _bannerNotification = null;
+    _notify();
+  }
+
+  /// Raises one notification on the in-app and (when available) native
+  /// surfaces. Duplicate events with the same key are collapsed for a short
+  /// window, and the user's own actions never raise a notification.
+  void _notifyEvent(AppNotification notification) {
+    if (!_notificationsEnabled || _disposed) return;
+    final DateTime now = DateTime.now();
+    final DateTime? last = _lastNotificationAt[notification.key];
+    if (last != null && now.difference(last) < const Duration(seconds: 4)) {
+      return;
+    }
+    _lastNotificationAt.removeWhere(
+      (_, DateTime time) => now.difference(time) > const Duration(minutes: 1),
+    );
+    _lastNotificationAt[notification.key] = now;
+    _bannerTimer?.cancel();
+    _bannerNotification = notification;
+    _bannerTimer = Timer(const Duration(seconds: 5), () {
+      if (identical(_bannerNotification, notification)) {
+        _bannerNotification = null;
+        _notify();
+      }
+    });
+    _notify();
+    unawaited(NotificationService.show(notification));
   }
 
   // ------------------------------------------------------------ file sharing
@@ -1025,7 +1416,22 @@ class EcosystemController extends ChangeNotifier {
       error: message,
     );
     _notice = message;
+    _completeDownloadWaiter(key, null);
     _notify();
+    _notifyEvent(
+      AppNotification(
+        key: 'download:$key:failed',
+        title: 'File transfer failed',
+        body: message,
+        target: NotificationTarget.table,
+        ecosystemId: ecosystemId,
+      ),
+    );
+  }
+
+  void _completeDownloadWaiter(String key, String? path) {
+    final Completer<String?>? waiter = _downloadWaiters.remove(key);
+    if (waiter != null && !waiter.isCompleted) waiter.complete(path);
   }
 
   void dismissUpload(String uploadId) {
@@ -1139,6 +1545,10 @@ class EcosystemController extends ChangeNotifier {
     final Ecosystem? ecosystem = _ecosystems[ecosystemId];
     if (ecosystem == null || !ecosystem.contains(deviceId)) return;
     await _ensureIndex(ecosystemId);
+    final List<String> recipients = [
+      for (final EcosystemMember member in ecosystem.members)
+        if (member.deviceId != deviceId) member.deviceId,
+    ];
     final FileAttachment attachment = stored.toAttachment(deviceId);
     final ChatMessage message = ChatMessage(
       id: 'msg_${Wire.randomNonce(10)}',
@@ -1153,6 +1563,7 @@ class EcosystemController extends ChangeNotifier {
       mine: true,
       seq: _nextSequence(ecosystemId, deviceId),
       protocolVersion: Wire.version,
+      recipients: List<String>.unmodifiable(recipients),
     );
     await _repository?.appendMessage(message);
     _knownIds.putIfAbsent(ecosystemId, () => <String>{}).add(message.id);
@@ -1164,10 +1575,6 @@ class EcosystemController extends ChangeNotifier {
     _unread[ecosystemId] = 0;
     _notify();
 
-    final List<String> recipients = [
-      for (final EcosystemMember member in ecosystem.members)
-        if (member.deviceId != deviceId) member.deviceId,
-    ];
     final List<String> reached =
         await _mesh?.broadcast(recipients, 'msg', _messageBody(message)) ??
         const [];
@@ -1826,6 +2233,7 @@ class EcosystemController extends ChangeNotifier {
         ecosystemId: ecosystemId,
         fileName: stored.name,
         source: stored.file,
+        mimeType: stored.mimeType ?? receive.attachment.mimeType,
       );
       _downloads[key] = DownloadState(
         ecosystemId: ecosystemId,
@@ -1835,8 +2243,20 @@ class EcosystemController extends ChangeNotifier {
         totalBytes: stored.size,
         savedPath: saved.path,
       );
+      _downloadPaths[key] = saved.path;
+      _persist();
+      _completeDownloadWaiter(key, saved.path);
       _notice = '${stored.name} was saved to ${saved.path}';
       _notify();
+      _notifyEvent(
+        AppNotification(
+          key: 'file:$fileId:downloaded',
+          title: 'File received',
+          body: '${stored.name} was saved to Downloads',
+          target: NotificationTarget.table,
+          ecosystemId: ecosystemId,
+        ),
+      );
       await _mesh?.send(fromDeviceId, 'fileDone', {
         'ecosystemId': ecosystemId,
         'fileId': fileId,
@@ -1852,7 +2272,17 @@ class EcosystemController extends ChangeNotifier {
         error: _friendlyError(error),
       );
       _notice = _friendlyError(error);
+      _completeDownloadWaiter(key, null);
       _notify();
+      _notifyEvent(
+        AppNotification(
+          key: 'file:$fileId:failed',
+          title: 'File transfer failed',
+          body: '${receive.attachment.name} could not be saved',
+          target: NotificationTarget.table,
+          ecosystemId: ecosystemId,
+        ),
+      );
       await _sendFileError(
         fromDeviceId,
         ecosystemId,
@@ -1892,7 +2322,17 @@ class EcosystemController extends ChangeNotifier {
       error: message,
     );
     _notice = message;
+    _completeDownloadWaiter(receive.key, null);
     _notify();
+    _notifyEvent(
+      AppNotification(
+        key: 'download:${receive.key}:failed',
+        title: 'File transfer failed',
+        body: message,
+        target: NotificationTarget.table,
+        ecosystemId: receive.ecosystemId,
+      ),
+    );
   }
 
   /// Cancels an active download and removes its incomplete temporary file.
@@ -1917,6 +2357,7 @@ class EcosystemController extends ChangeNotifier {
       totalBytes: receive.attachment.size,
       error: 'Download cancelled.',
     );
+    _completeDownloadWaiter(key, null);
     _notify();
   }
 
@@ -1960,7 +2401,99 @@ class EcosystemController extends ChangeNotifier {
       totalBytes: receive.attachment.size,
       error: 'The other device disconnected. Reconnect, then retry to resume the download.',
     );
+    _completeDownloadWaiter(receive.key, null);
     _notify();
+  }
+
+  // ------------------------------------------------------------ open files
+
+  /// Returns a local copy of an attachment: the previously downloaded file in
+  /// the system Downloads folder, the saved copy from this session, or the
+  /// verified shared copy on this device.
+  String? _existingLocalPath(String ecosystemId, String fileId) {
+    final String key = _fileKey(ecosystemId, fileId);
+    final String? savedPath = _downloadPaths[key] ?? _downloads[key]?.savedPath;
+    if (savedPath != null && savedPath.isNotEmpty) {
+      if (savedPath.startsWith('content://')) return savedPath;
+      if (File(savedPath).existsSync()) return savedPath;
+    }
+    final File? shared = _files?.localSharedFile(ecosystemId, fileId);
+    if (shared != null && shared.existsSync()) return shared.path;
+    return null;
+  }
+
+  Future<String?> _waitForDownload(
+    String key,
+    String ecosystemId,
+    String fileId,
+  ) async {
+    final String? existing = _existingLocalPath(ecosystemId, fileId);
+    if (existing != null) return existing;
+    final DownloadState? state = _downloads[key];
+    if (state?.phase == DownloadPhase.completed) {
+      return state?.savedPath ?? existing;
+    }
+    if (state?.phase == DownloadPhase.failed) return null;
+    final Completer<String?> waiter = _downloadWaiters.putIfAbsent(
+      key,
+      () => Completer<String?>(),
+    );
+    final String? result = await waiter.future.timeout(
+      const Duration(minutes: 15),
+      onTimeout: () => null,
+    );
+    return result ?? _existingLocalPath(ecosystemId, fileId);
+  }
+
+  /// Opens a shared file from Amethyst Table with the operating system's
+  /// default application. If the file is not on this device yet it is
+  /// downloaded to the system Downloads directory first, then opened.
+  ///
+  /// Returns null on success, or a user-visible error message.
+  Future<String?> openSharedFile(String ecosystemId, String fileId) async {
+    if (!FileLimits.isFileId(fileId)) return 'Invalid file reference.';
+    final FileAttachment? attachment = _findAttachment(ecosystemId, fileId);
+    if (attachment == null) {
+      return 'This attachment does not belong to the selected ecosystem.';
+    }
+    final String key = _fileKey(ecosystemId, fileId);
+    String? path = _existingLocalPath(ecosystemId, fileId);
+    if (path == null) {
+      final bool alreadyDownloading =
+          _receives.containsKey(key) ||
+          _downloads[key]?.phase == DownloadPhase.downloading;
+      if (!alreadyDownloading) {
+        final bool started = await downloadFile(ecosystemId, fileId);
+        if (!started) {
+          path ??= _existingLocalPath(ecosystemId, fileId);
+          if (path == null) {
+            final String message =
+                _downloads[key]?.error ?? 'Could not download the file.';
+            _notice = message;
+            _notify();
+            return message;
+          }
+        }
+      }
+      path ??= await _waitForDownload(key, ecosystemId, fileId);
+    }
+    if (path == null) {
+      final String message =
+          _downloads[key]?.error ?? 'The download did not finish.';
+      _notice = message;
+      _notify();
+      return message;
+    }
+    final String? error = await FileOpenService.open(
+      path,
+      mimeType: attachment.mimeType,
+    );
+    if (error != null) {
+      _notice = error;
+      _notify();
+      return error;
+    }
+    return null;
   }
 
   // ------------------------------------------------------- Android sharing
@@ -2077,6 +2610,7 @@ class EcosystemController extends ChangeNotifier {
     }
 
     await _sendFileHaveTo(peerId);
+    await _sendReceiptsTo(peerId);
     await _sendSyncState(peerId);
   }
 
@@ -2164,6 +2698,7 @@ class EcosystemController extends ChangeNotifier {
 
   Future<void> _handleFrame(String fromDeviceId, IncomingFrame frame) async {
     if (_disposed || fromDeviceId != frame.from) return;
+    if (_removedDevices.contains(fromDeviceId)) return;
     try {
       switch (frame.type) {
         case 'invite':
@@ -2186,6 +2721,8 @@ class EcosystemController extends ChangeNotifier {
           await _onMessage(fromDeviceId, frame);
         case 'ack':
           await _onAck(fromDeviceId, frame);
+        case 'read':
+          await _onRead(fromDeviceId, frame);
         case 'syncState':
           await _onSyncState(fromDeviceId, frame);
         case 'fileHave':
@@ -2269,6 +2806,14 @@ class EcosystemController extends ChangeNotifier {
     }
     _persist();
     _notify();
+    _notifyEvent(
+      AppNotification(
+        key: 'invite:${invitation.id}',
+        title: 'New ecosystem invitation',
+        body: '${invitation.fromDeviceName} invited you to $name',
+        target: NotificationTarget.invitations,
+      ),
+    );
   }
 
   Future<void> _onInviteAccept(String fromDeviceId, IncomingFrame frame) async {
@@ -2312,6 +2857,15 @@ class EcosystemController extends ChangeNotifier {
       _ecosystems[ecosystemId] = updated;
       _persist();
       _notify();
+      _notifyEvent(
+        AppNotification(
+          key: 'joined:$ecosystemId:$fromDeviceId',
+          title: 'Invitation accepted',
+          body: '${accepting.name} joined ${updated.name}',
+          target: NotificationTarget.ecosystem,
+          ecosystemId: ecosystemId,
+        ),
+      );
       await _broadcastMembership(updated);
     }
   }
@@ -2583,13 +3137,33 @@ class EcosystemController extends ChangeNotifier {
           ..sort(_compareMessages);
         _messages[ecosystemId] = next;
       }
-      if (!_visibleTables.contains(ecosystemId)) {
+      final bool visible = _visibleTables.contains(ecosystemId);
+      if (!visible) {
         _unread[ecosystemId] = (_unread[ecosystemId] ?? 0) + 1;
       }
       if (_notificationsEnabled) {
         _notice = 'New message in ${ecosystem.name}';
       }
       _notify();
+      if (visible) {
+        unawaited(_markVisibleMessagesRead(ecosystemId));
+      } else {
+        final bool isFile = message.kind == MessageKind.file;
+        final String preview = message.body.length > 120
+            ? '${message.body.substring(0, 117)}…'
+            : message.body;
+        _notifyEvent(
+          AppNotification(
+            key: 'msg:$messageId',
+            title: isFile
+                ? 'File shared in ${ecosystem.name}'
+                : 'New message in ${ecosystem.name}',
+            body: isFile ? message.body : preview,
+            target: NotificationTarget.table,
+            ecosystemId: ecosystemId,
+          ),
+        );
+      }
 
       // Relay to other connected members so chat works without any single
       // device being an always-online relay.
@@ -2630,7 +3204,29 @@ class EcosystemController extends ChangeNotifier {
       if (id is! String) continue;
       final int index = messages.indexWhere((ChatMessage m) => m.id == id);
       if (index < 0 || !messages[index].mine) continue;
-      await _setStatus(ecosystemId, id, MessageStatus.delivered);
+      await _applyReceipt(ecosystemId, id, deliveredBy: fromDeviceId);
+    }
+  }
+
+  /// A member reports that it really viewed a message in the open table.
+  Future<void> _onRead(String fromDeviceId, IncomingFrame frame) async {
+    final String? ecosystemId = frame.string('ecosystemId');
+    final Object? ids = frame.body['messageIds'];
+    if (ecosystemId == null || ids is! List) return;
+    final Ecosystem? ecosystem = _ecosystems[ecosystemId];
+    if (ecosystem == null || !ecosystem.contains(fromDeviceId)) return;
+    final List<ChatMessage>? messages = _messages[ecosystemId];
+    if (messages == null) return;
+    for (final Object? id in ids) {
+      if (id is! String) continue;
+      final int index = messages.indexWhere((ChatMessage m) => m.id == id);
+      if (index < 0 || !messages[index].mine) continue;
+      await _applyReceipt(
+        ecosystemId,
+        id,
+        deliveredBy: fromDeviceId,
+        readBy: fromDeviceId,
+      );
     }
   }
 
@@ -2765,7 +3361,10 @@ class EcosystemController extends ChangeNotifier {
       'motion': _motionEnabled,
       'notifications': _notificationsEnabled,
       'onboarded': _onboarded,
+      'welcomed': _welcomed,
       'lastEcosystemId': _lastEcosystemId,
+      'removedDevices': _removedDevices.toList(),
+      'downloadPaths': Map<String, String>.of(_downloadPaths),
     };
     _saveChain = _saveChain
         .then(
@@ -2790,18 +3389,36 @@ class EcosystemController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _invitationTimer?.cancel();
+    _bannerTimer?.cancel();
+    _bannerTimer = null;
+    _bannerNotification = null;
+    for (final Completer<String?> waiter in _downloadWaiters.values) {
+      if (!waiter.isCompleted) waiter.complete(null);
+    }
+    _downloadWaiters.clear();
     _meshSubscription?.cancel();
     _resetFileTransfers();
     unawaited(_mesh?.dispose());
     _mesh = null;
     final AppRepository? repository = _repository;
     _repository = null;
-    unawaited(
-      _saveChain.whenComplete(() async {
-        await repository?.close();
-      }),
-    );
+    unawaited(_closeRepository(repository));
     super.dispose();
+  }
+
+  /// Finishes pending saves but never waits forever, so closing the window on
+  /// Windows always completes instead of showing "Not Responding".
+  Future<void> _closeRepository(AppRepository? repository) async {
+    try {
+      await _saveChain.timeout(_shutdownTimeout);
+    } on Object {
+      // A slow or failed save must not block shutdown.
+    }
+    try {
+      await repository?.close();
+    } on Object {
+      // Already closed or the process is exiting.
+    }
   }
 }
 

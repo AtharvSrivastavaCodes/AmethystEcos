@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "AmethystEcos" "\0"
-            VALUE "FileDescription", "AmethystEcos" "\0"
+            VALUE "CompanyName", "Amethyst Ecos" "\0"
+            VALUE "FileDescription", "Amethyst Ecos" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "AmethystEcos" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 AmethystEcos. All rights reserved." "\0"
+            VALUE "InternalName", "Amethyst Ecos" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Amethyst Ecos. All rights reserved." "\0"
             VALUE "OriginalFilename", "amethystecos.exe" "\0"
-            VALUE "ProductName", "AmethystEcos" "\0"
+            VALUE "ProductName", "Amethyst Ecos" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

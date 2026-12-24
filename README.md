@@ -1,19 +1,28 @@
 <p align="center">
-  <img src="assets/branding/app_icon.png" width="120" alt="AmethystEcos icon" />
+  <img src="assets/branding/app_icon.png" width="120" alt="Amethyst Ecos icon" />
 </p>
 
-<h1 align="center">AmethystEcos</h1>
+<h1 align="center">Amethyst Ecos</h1>
 
 <p align="center">
   A local-first ecosystem platform for the devices on one Wi-Fi network.<br/>
   Windows · Linux (.deb, .rpm) · Android
 </p>
 
+<p align="center">
+  <strong>Cause with us you live the future.</strong>
+</p>
+
+<p align="center">
+  Amethyst Ecos is not just an application. It is an ecosystem built around
+  connected devices, people and possibilities.
+</p>
+
 ---
 
-## What AmethystEcos is
+## What Amethyst Ecos is
 
-AmethystEcos lets devices on the same local network find each other, form
+Amethyst Ecos lets devices on the same local network find each other, form
 independent **ecosystems**, and talk in a private **Amethyst Table** chat for
 each ecosystem. It needs no account, no cloud database, no external server and
 no internet connection for its core functions.
@@ -29,6 +38,91 @@ Joining or changing one ecosystem never changes another.
 The app does not use Google OAuth, Supabase, cloud messaging or simulated
 devices. Every device, connection, invitation and message comes from the local
 runtime state.
+
+## Highlights in this update
+
+- **Brand identity:** the official tagline is shown on the splash screen, in
+  onboarding, in the application information section and in select empty
+  states, with a subtle shard-inspired animation.
+- **Android sharing:** Amethyst Ecos now uses `launchMode="singleTask"` so a
+  shared file reaches the running app instead of opening a second instance.
+- **Standard Downloads:** received files on Android, Windows and Linux are saved
+  in the operating system's standard Downloads folder instead of an app folder.
+- **Native notifications:** ecosystem, message and file events can show native
+  system notifications on Android, Windows and Linux, with a matching in-app
+  Amethyst toast.
+- **Open shared files from the table:** clicking a file in Amethyst Table opens
+  it with the default app, downloading it to Downloads first when needed.
+- **Device removal:** a device can be removed from the Devices screen and is
+  blocked from reconnecting with old credentials.
+- **Delivery and read receipts:** outgoing messages show a clock, two grey
+  ticks, one blue tick or two blue ticks based on per-recipient receipts.
+- **Fluid Amethyst Table background:** a continuous, seamless water-like
+  animation replaces the resetting loop, and the chat scrollbar is anchored to
+  the far-right edge.
+- **Windows responsiveness:** file hashing runs off the UI isolate, async file
+  I/O is used for downloads, and shutdown has a bounded wait.
+
+## Native notifications
+
+Notifications are local only. No push service or cloud account is involved,
+so a notification can be produced only while the app process is running.
+
+Events that raise a notification when **Notifications** is enabled in Settings:
+
+- An incoming ecosystem invitation.
+- An accepted invitation (on the inviter's device).
+- A new message or a new shared file in an ecosystem that is not open.
+- A completed file download.
+- A failed file download or transfer.
+
+The same event feeds both the native system notification and the in-app
+Amethyst toast. Your own actions do not notify you. Identical events are
+collapsed for a few seconds to prevent duplicates.
+
+| Platform | Native surface | Click behaviour |
+| --- | --- | --- |
+| Android | NotificationManager channel `amethystecos_events`, POST_NOTIFICATIONS requested when notifications are enabled | Opens the relevant invitation, ecosystem or Amethyst Table |
+| Windows | Tray balloon through `Shell_NotifyIcon` in the runner | Focuses the app; route opening is not implemented on Windows |
+| Linux | Desktop notification daemon through `notify-send` | Opens the app; action buttons are not used |
+
+## Device removal
+
+The Devices screen offers **Remove device** in a device's action sheet, after a
+confirmation dialog that names the device.
+
+- The device is removed from this app's device list and its connection is
+  closed immediately.
+- The device is blocked from reconnecting with its old credentials, also after
+  a restart, and pending invitations with it are dropped.
+- Ecosystems created by this device also remove it as a member and announce
+  the new membership revision to the remaining members.
+- Chat history, shared files and ecosystems created by other devices are not
+deleted. Data on the removed device is never touched.
+- The current device cannot be removed.
+
+## Message delivery and read receipts
+
+Each outgoing message stores its sender-side recipient snapshot and shows:
+
+| State | Meaning | Indicator |
+| --- | --- | --- |
+| Sending / not delivered | No complete delivery acknowledgement yet | Small clock |
+| Delivered | Every intended recipient acknowledged delivery | Two grey ticks |
+| Seen (one-to-one) | The recipient viewed the message in the open table | One blue tick |
+| Seen (group, partial) | At least one recipient viewed it, not everyone | One blue tick |
+| Seen by everyone (group) | Every intended recipient viewed it | Two blue ticks |
+
+The sender is excluded from the recipient set. Recipients are snapshotted when
+the message is sent, so later membership changes do not rewrite historical
+receipts. A message is marked seen only when the table is actually open and
+visible on the receiving device; background sync alone never sends a read
+receipt. Delivery acks and read receipts are resent after a reconnect so an
+offline sender learns the current state. Unknown frames are ignored, so older
+builds keep working.
+
+Database schema version 2 adds `delivered_to`, `read_by` and `recipients` to
+the `messages` table and migrates version 1 databases in place.
 
 ## Core concepts
 
@@ -144,7 +238,7 @@ How the Wi-Fi name is read on each platform:
   Turning on location services is also required by Android to expose the SSID.
 - **Windows:** the WLAN API returns the connected SSID, interface description
   and signal quality. `GetAdaptersAddresses` reports the active transport.
-  Windows 11 may also need location access for AmethystEcos in Windows
+  Windows 11 may also need location access for Amethyst Ecos in Windows
   Settings; otherwise the app shows a permission hint instead of the name.
 - **Linux:** NetworkManager is queried over the system D-Bus for the active
   Wi-Fi device, SSID and signal strength. When NetworkManager is not running,
@@ -269,7 +363,7 @@ Message fields:
 - `created_at` (UTC epoch milliseconds internally, formatted locally)
 - `sender_sequence_number` (`seq`, starting at 1 per sender per ecosystem)
 - `protocol_version`
-- delivery status (`queued`, `sent`, `delivered`)
+- delivery/read status (`queued`, `sent`, `delivered`, `seen`, `seenAll`) with per-recipient `deliveredTo`, `readBy` and a `recipients` snapshot
 
 Sending a message stores it in SQLite before any network send. It is shown
 optimistically as queued or sent, then marked delivered when a member returns a
@@ -313,8 +407,9 @@ to the other ecosystem members. Its metadata is also returned by `syncState`
 catch-up, so offline members receive it on reconnect.
 4. Members see the attachment card in the table and press **Download**.
 5. The receiver asks a connected member of the same ecosystem for the file,
-shows progress, verifies the received size and SHA-256, then moves the
-verified file into shared storage and saves a copy in the downloads folder.
+   shows progress, verifies the received size and SHA-256, then moves the
+   verified file into shared storage and saves a copy in the system Downloads
+   folder.
 6. A member who has downloaded a file can serve it to other members, even
 after the original sender disconnects.
 
@@ -338,9 +433,49 @@ reports a clear failure to the other side; `fileDone` confirms storage.
 provider to continue from that offset. A wrong final size or SHA-256 discards
 the partial file and reports an integrity error.
 
+### Opening shared files
+
+Clicking a file entry in Amethyst Table opens it with the operating system's
+default application on Android, Windows and Linux.
+
+1. If the file is already on this device (saved earlier to Downloads, saved in
+   the current session, or still in shared storage), it opens immediately.
+2. Otherwise the download starts automatically into the system Downloads
+   folder, shows progress, verifies size and SHA-256, and opens the finished
+   file when the transfer completes.
+3. Partial or failed downloads are never opened. A second click while a
+   download is running joins the active transfer instead of starting another.
+4. Executable or configuration-changing types (`.exe`, `.apk`, `.sh`, `.msi`,
+   `.jar`, `.ps1` and similar) ask for confirmation before opening.
+5. Missing files, unavailable source devices, unsupported types and missing
+   default applications show a clear message.
+
+Android uses a FileProvider URI for app-stored files and the MediaStore
+content URI for Downloads; desktop uses `cmd /c start` on Windows and
+`xdg-open` on Linux.
+
+### Standard Downloads location
+
+A central `DownloadLocationService` resolves one download location on every
+platform:
+
+- **Android:** the public Downloads collection. On Android 10+ the file is
+  inserted through MediaStore with `IS_PENDING`, so a partial file stays hidden
+  until it is complete. Android 9 and older write to the public Downloads
+  folder. There is no silent fallback to an app-private directory.
+- **Windows:** the current user's Downloads known folder from
+  `path_provider`, with the profile Downloads folder as fallback.
+- **Linux:** `~/Downloads` from the XDG user directories, with `HOME` fallback.
+
+Filenames are sanitized and preserved with their extension. Existing files are
+never overwritten: a number is added (`notes (1).txt`). Desktop writes stream
+into a temporary `.part` file beside the target and rename it into place, so
+an incomplete file never appears as a finished download. Download errors are
+shown on the attachment card and as a notice.
+
 ### Storage layout
 
-Under the same application-support folder as the database
+Under the application-support folder as the database
 (`<app support>/amethystecos/`):
 
 - `shared/<ecosystemId>/<fileId>`: complete shared files served to members.
@@ -348,12 +483,13 @@ Under the same application-support folder as the database
   `../` and absolute names cannot escape storage.
 - `transfers/<ecosystemId>__<fileId>.part`: temporary incoming bytes, kept
   apart from shared files and removed after completion or cancellation.
-- `downloads/<ecosystemId>/<name>`: verified copies saved for the user.
-  Existing files are never overwritten; a number is added (`notes (1).txt`).
+- `downloads/<ecosystemId>/<name>` (legacy): copies saved by earlier releases.
+  These files are left in place and never deleted automatically. Downloaded
+  files from now on go to the system Downloads folder; deleting or leaving an
+  ecosystem removes only its shared files and partial transfers, never user
+  files in Downloads.
 
 Files are capped at 1 GiB. Filenames are sanitized for display and downloads.
-Deleting an ecosystem, or leaving it, removes only that ecosystem's shared
-files, partial transfers and downloads.
 
 ### Availability and ecosystem isolation
 
@@ -384,14 +520,17 @@ It is never stored in the Git repository or source folders. The Chrome preview
 uses an in-memory implementation because browsers cannot open the SQLite FFI
 library; it does not persist across page reloads.
 
-Schema version 1 contains:
+Schema version 2 contains:
 
 - `settings` — local preferences as JSON values.
 - `ecosystems` — id, name, creator, creation time, revision.
 - `ecosystem_members` — per-ecosystem member rows with a composite key.
 - `invitations` — all invitation states and membership snapshots.
 - `messages` — message rows with indexes on `(ecosystem_id, created_at,
-  message_id)` and `(ecosystem_id, sender_id, seq)`.
+  message_id)` and `(ecosystem_id, sender_id, seq)`, plus delivery/read
+  receipt columns `delivered_to`, `read_by` and `recipients` added in
+  schema version 2. Version 1 databases are upgraded in place with
+  `ALTER TABLE`; no data is dropped.
 - `sync_cursors` — last sequence seen per ecosystem and sender.
 - `known_devices` — previously seen devices for offline presence hints.
 - `meta` — migration metadata.
@@ -455,9 +594,12 @@ sharing** above.
   the user presses **Allow** in Settings or Devices, to display the current
   Wi-Fi name. Without it, discovery and chat still work and the SSID is hidden.
 - Native share sheet: `MainActivity` declares `ACTION_SEND` and
-  `ACTION_SEND_MULTIPLE` for `*/*`. It copies the incoming content URI into
-  app cache, then the app shows an ecosystem-selection sheet and posts the file
-  as an attachment in that table. No storage permission is needed.
+  `ACTION_SEND_MULTIPLE` for `*/*`. With `launchMode="singleTask"`, a share
+  while Amethyst Ecos is running goes to the existing activity through
+  `onNewIntent` instead of opening a second instance; a cold start still
+  receives the file. The content URI is copied into app cache off the UI
+  thread, then the app shows the existing ecosystem-selection sheet and posts
+  the file in that table. Already-processed intents are consumed once.
 - The app does not use multicast sockets, so it does not declare
   `CHANGE_WIFI_MULTICAST_STATE` or acquire a `MulticastLock`.
 - Local network discovery uses broadcast sockets. Android's network security
@@ -466,11 +608,16 @@ sharing** above.
   backgrounded.
 - There is no background service, foreground service or wake lock yet. Do not
   expect incoming messages while Android has suspended the app.
-- Android 13+ notification permission is not requested because notifications
-  are in-app only.
+- Android 13+ asks for `POST_NOTIFICATIONS` when notifications are enabled.
+  If denied, in-app toasts still work and the app shows a notice.
 
 **Linux**
 
+- Downloads are saved in `~/Downloads` (XDG user directory) through
+  `path_provider`.
+- Native notifications use `notify-send` when a desktop notification service is
+  available. The notification opens the app; action buttons and click routing
+  are not used on Linux.
 - Secure storage uses the libsecret C API through the app's native channel.
   It works with any Freedesktop Secret Service provider (`org.freedesktop.secrets`),
   for example GNOME Keyring, `oo7-daemon`, or KWallet/KSecretService on KDE.
@@ -486,7 +633,7 @@ sharing** above.
   temporarily unavailable; the app shows the reason and **Try again**.
 - The XDG desktop portal (`org.freedesktop.portal.Desktop`) warnings printed
   by GTK on minimal XFCE sessions are optional desktop-integration messages.
-  They do not affect AmethystEcos and are unrelated to secure storage.
+  They do not affect Amethyst Ecos and are unrelated to secure storage.
 - Wi-Fi state and SSID are read from NetworkManager over D-Bus, with sysfs +
   `iwgetid`/`iw` as a fallback when NetworkManager is not running.
 - Discovery sends broadcast and directed broadcast. Firewalls that block UDP
@@ -501,8 +648,17 @@ sharing** above.
   to enable location access for the name.
 - Windows Defender Firewall may prompt for the app's TCP listener and UDP
   broadcast the first time it runs. Allow private networks only.
+- Downloads are saved in the current user's Downloads known folder through
+  `path_provider`. Dropped files are copied with async streaming; SHA-256 runs
+  in a short-lived isolate so large transfers do not block the UI. Application
+  shutdown waits at most a few seconds for pending saves before closing the
+  database.
+- Native notifications use a tray balloon through `Shell_NotifyIcon` in the
+  runner. Clicking it focuses the app; route-based navigation on click is not
+  implemented on Windows.
 - Native build requires Visual Studio with the Desktop C++ workload; it cannot
-  be produced from Linux.
+  be produced from Linux. The Windows runner changes in this update were not
+  compiled in the Linux environment used here.
 
 ## Architecture overview
 
@@ -519,8 +675,12 @@ lib/
 │  └─ theme/                    colours and dark ThemeData
 ├─ data/
 │  ├─ files/
-│  │  ├─ file_transfer_service.dart  shared/transfer/download storage, streaming, SHA-256
+│  │  ├─ file_transfer_service.dart  shared/transfer storage, streaming, SHA-256
+│  │  ├─ download_location_service.dart  system Downloads resolver, safe unique writes
+│  │  ├─ file_open_service.dart  open files with the platform default app
 │  │  └─ incoming_share.dart    Android share-sheet bridge
+│  ├─ notifications/
+│  │  └─ notification_service.dart  native + route bridge for notifications
 │  ├─ identity/
 │  │  ├─ local_identity.dart    identity load/create, metadata, rename
 │  │  └─ secret_store.dart      platform secure store + test store
@@ -596,8 +756,11 @@ a side rail and visible scrollbars; phones use a bottom bar with a badge.
 | `path_provider` | OS application-support directory | BSD |
 | `sqlite3` | SQLite FFI access with native asset build | MIT |
 | `flutter_secure_storage` | OS secure key storage on Android/Windows/Linux/macOS | BSD-3-Clause |
+| `androidx.core:core` (Android only) | `FileProvider` for opening stored shared files | Apache-2.0 |
 
-No cloud, auth or analytics packages are present.
+No cloud, auth or analytics packages are present. Notifications, Downloads and
+file opening use the existing platform channels; no notification or file
+picker package was added.
 
 ## Development setup and commands
 
@@ -743,6 +906,9 @@ The test suite covers:
   last-opened-ecosystem restore.
 - Widget layout on desktop and 360 px phone sizes, create-ecosystem flow and
   every destination.
+- Message receipt model round-trip, schema version 2 receipt persistence and
+  read-receipt resend data, safe unique Downloads writes without overwriting,
+  and dangerous file-type detection.
 - File metadata validation, safe filenames, streamed sharing, resume after a
   partial receive, SHA-256 rejection, download collision handling and Android
   share-list parsing.
@@ -765,8 +931,12 @@ listener; `ACCESS_NETWORK_STATE` and `ACCESS_WIFI_STATE` for the active
 transport; and `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` and
 `NEARBY_WIFI_DEVICES` to show the current Wi-Fi name. The location/nearby-Wi-Fi
 permission is a runtime permission asked only when the user presses **Allow**;
-the app works without it and simply hides the SSID. No multicast or
-notification permission is declared.
+the app works without it and simply hides the SSID. `POST_NOTIFICATIONS` is
+requested only when **Notifications** is turned on in Settings.
+`WRITE_EXTERNAL_STORAGE` is declared with `maxSdkVersion="28"` for the public
+Downloads folder on Android 9 and older; Android 10+ uses MediaStore without
+a storage permission. The activity uses `launchMode="singleTask"` and a
+FileProvider (`<applicationId>.fileprovider`) for opening stored files.
 
 **Firewall:** allow private-network inbound TCP for the app's listener
 (45232 when available) and UDP 45231 if automatic discovery is needed. On
@@ -843,28 +1013,46 @@ Implemented in code but not fully verified in this environment:
 - Real two-device LAN discovery/invite/chat flow across two physical devices
   (covered by loopback integration tests only).
 
-Not implemented:
+Implemented in code and covered by automated tests in this update:
+
+- Brand tagline on splash, onboarding, application information and empty
+  states.
+- Standard Downloads location service with safe temp-file finalization and
+  collision-safe names.
+- Open shared files directly from Amethyst Table with download-then-open,
+  dangerous-type confirmation and Android FileProvider support.
+- Device removal with confirmation, persisted block list and ecosystem
+  membership revocation.
+- Per-recipient delivery and read receipts with schema version 2 migration and
+  reconnect resend.
+- Native notification bridge plus in-app Amethyst toast; Android channel and
+  permission flow; Windows tray channel source; Linux `notify-send` path.
+- Continuous water-like Amethyst backdrop animation and right-edge chat
+  scrollbar.
+
+Not implemented or not verifiable in this environment:
 
 - mDNS/DNS-SD advertising or Android NSD discovery.
-- Native Wi-Fi state, SSID, subnet mask or adapter-type APIs.
 - QR-code connection assistance.
-- Background execution/foreground service on Android.
-- Image previews, in-chat media playback, typing indicators and read receipts
-  beyond delivery ack.
+- Background execution/foreground service on Android; native notifications
+  require the app process to be running on all three platforms.
+- Notification click routing on Windows and Linux (Android routes work through
+  a PendingIntent).
+- Image previews, in-chat media playback and typing indicators.
 - A desktop file-picker button (desktop sharing uses drag-and-drop; Android
   uses the native share sheet).
-- Physical-device hardware testing.
+- Physical-device hardware testing and Windows runtime/build verification in
+  this Linux pass.
 
 ## Known limitations and remaining platform checks
 
-- **Build coverage:** earlier 1.0.0 Linux RPM/DEB and Android work was done on
-  Fedora 45; this file-sharing pass on Windows 11 (2026-12-23) verified
-  `flutter analyze`, the full test suite, `flutter build windows --release`
-  (including the new OLE drop code) and `flutter build apk --release`
-  (including the new share-sheet code and manifest filters). A Linux host is
-  required to compile the new Linux GTK file-drop runner and package RPM/DEB;
-  that build was not possible on the Windows host used for this pass. Physical
-  Linux, Windows and Android LAN runtime checks remain open.
+- **Build coverage:** in this update `flutter analyze`, the full test suite,
+  `flutter build linux --release`, `flutter build apk --release` and the Linux
+  RPM/DEB packaging were run on Fedora 45. The Windows runner gained the tray
+  notification channel and shutdown cleanup, but Windows was not built in this
+  Linux environment, so `flutter build windows --release` and Windows runtime
+  checks remain open. Physical Linux, Windows and Android LAN runtime checks
+  remain open.
 - **Web is a preview:** browsers cannot bind UDP/TCP sockets or open the SQLite
   native asset used here, so the web build uses an in-memory store and cannot
   persist, discover or sync. Web is retained only as a UI preview.
@@ -905,8 +1093,13 @@ Not implemented:
 - **File availability:** there is no cloud copy and no automatic background
   pre-download. A file can be downloaded only while a connected ecosystem
   member holds it. A member who downloaded it can serve it after the original
-  sender leaves. Shared files are capped at 1 GiB and downloads are saved under
-  the app's `downloads/<ecosystemId>/` folder, not the system Downloads folder.
+  sender leaves. Shared files are capped at 1 GiB; downloads go to the system
+  Downloads folder. Legacy app-folder downloads are left untouched and can
+  still be opened through the local shared copy.
+- **Notifications:** local only. They require the app process to be running;
+  there is no push service, background service or wake lock. Linux requires a
+  notification daemon and `notify-send`; Windows uses a tray balloon; Android
+  requires `POST_NOTIFICATIONS` on Android 13+.
 - **Desktop drag-and-drop:** implemented through native channels on Windows
   (`IDropTarget`) and Linux (GTK `text/uri-list`). The Windows build is compiled
   here; neither native drop path was exercised with a real file-manager drag
@@ -975,7 +1168,7 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
   the listening port shown in **Settings** as a fallback.
 - **GTK prints `Failed to read XDG desktop portal settings` on XFCE:** this is
   an optional desktop-portal warning from GTK. It is not caused by
-  AmethystEcos and does not affect the app or its secure storage.
+  Amethyst Ecos and does not affect the app or its secure storage.
 - **A shared file cannot be downloaded:** the sender and receiver must be
   connected in the same ecosystem, and at least one connected member must hold
   the file. Wait for a member with the file to come online, then press
@@ -983,7 +1176,7 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
 - **A download says the integrity check failed:** the received data did not
   match the attachment's SHA-256. The partial file was removed; press **Retry**
   against another connected member that has the file.
-- **AmethystEcos does not appear in Android's share menu:** share the file from
+- **Amethyst Ecos does not appear in Android's share menu:** share the file from
   an app or file manager that uses Android's standard **Share** action; the app
   registers `ACTION_SEND` and `ACTION_SEND_MULTIPLE` for all types.
 - **Dropping a file on the Amethyst Table does nothing:** drag a real file from
@@ -1007,6 +1200,13 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
 - [ ] Foreground/background delivery strategy for Android
 - [x] File sharing inside an ecosystem (Android share sheet, Windows/Linux drag-and-drop)
 - [x] Android release APK build
+- [x] Standard system Downloads folder on Android, Windows and Linux
+- [x] Native notifications on Android, Windows and Linux (local, app running)
+- [x] Product tagline across splash, onboarding, About and empty states
+- [x] Open shared files directly from Amethyst Table
+- [x] Device removal with persisted trust revocation
+- [x] Delivery and per-recipient read receipts
+- [x] Continuous water-like Amethyst Table backdrop and right-edge scrollbar
 - [ ] Physical device verification on Linux, Windows and Android
 
 ## Branding

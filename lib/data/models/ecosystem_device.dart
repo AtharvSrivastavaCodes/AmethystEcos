@@ -13,7 +13,7 @@ extension DeviceStatusInfo on DeviceStatus {
   };
 }
 
-/// One device running AmethystEcos on the local network.
+/// One device running Amethyst Ecos on the local network.
 ///
 /// A device is only ever a discovery hint: [publicKeyBase64] and [id] are
 /// checked against the key the device presents during the signed handshake

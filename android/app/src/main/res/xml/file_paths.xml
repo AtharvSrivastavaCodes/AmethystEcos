@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- App-private shared files served to ecosystem members. -->
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+    <!-- External storage paths used on older Android versions. -->
+    <external-files-path name="external_files" path="." />
+    <external-path name="external" path="." />
+</paths>

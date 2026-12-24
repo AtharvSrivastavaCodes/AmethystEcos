@@ -100,7 +100,28 @@ class LanMesh {
   final Map<String, DateTime> _dialAttempts = {};
   final Set<String> _dialing = {};
   final Set<String> _loggedPeers = {};
+  final Set<String> _blocked = {};
   final FrameReplayGuard _guard = FrameReplayGuard();
+
+  /// Devices that were removed by the user. They are never dialed, ignored
+  /// when discovered, and rejected during the handshake, so stale trust
+  /// credentials cannot silently reconnect.
+  void setBlockedDevices(Iterable<String> deviceIds) {
+    for (final String id in deviceIds) {
+      _blocked.add(id);
+      _peers.remove(id);
+      _dialAttempts.remove(id);
+      _dropSession(id);
+    }
+  }
+
+  /// Immediately closes any session with [deviceId] and blocks reconnection.
+  void blockDevice(String deviceId) {
+    _blocked.add(deviceId);
+    _peers.remove(deviceId);
+    _dialAttempts.remove(deviceId);
+    _dropSession(deviceId);
+  }
 
   void _log(String message) => debugPrint('[amethystecos/mesh] $message');
 
@@ -245,6 +266,7 @@ class LanMesh {
   }
 
   void _onBeacon(DiscoveredPeer peer) {
+    if (_blocked.contains(peer.id)) return;
     final bool isNew = !_peers.containsKey(peer.id);
     _peers[peer.id] = peer;
     if (isNew || _loggedPeers.add('${peer.id}@${peer.address}:${peer.port}')) {
@@ -264,6 +286,7 @@ class LanMesh {
   }
 
   Future<void> _dial(DiscoveredPeer peer) async {
+    if (_blocked.contains(peer.id)) return;
     if (!_running || _sessions.containsKey(peer.id)) return;
     if (_dialing.contains(peer.id)) return;
 
@@ -597,6 +620,10 @@ class LanMesh {
     }
     if (idValue == identity.deviceId) {
       _log('ignored a connection from this device itself');
+      return null;
+    }
+    if (_blocked.contains(idValue)) {
+      _log('rejected a connection from a removed device');
       return null;
     }
 

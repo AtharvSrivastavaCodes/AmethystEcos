@@ -1,6 +1,12 @@
 package io.amethystecos.app
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ActivityNotFoundException
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,8 +17,13 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -22,15 +33,24 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     private val channelName = "io.amethystecos/network_info"
     private val shareChannelName = "io.amethystecos/share"
+    private val storageChannelName = "io.amethystecos/storage"
+    private val notificationsChannelName = "io.amethystecos/notifications"
+    private val fileOpenChannelName = "io.amethystecos/file_open"
+
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingNotificationResult: MethodChannel.Result? = null
     private var shareChannel: MethodChannel? = null
+    private var notificationChannel: MethodChannel? = null
+    private var pendingRoute: String? = null
     private val pendingSharedFiles = mutableListOf<Map<String, Any?>>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Copy shared files before Flutter starts so a cold start never loses
         // the incoming content URI. A recreated activity skips its old intent.
         if (savedInstanceState == null) {
             pendingSharedFiles.addAll(collectSharedFiles(intent))
+            pendingRoute = intent?.getStringExtra(EXTRA_ROUTE)
         }
         super.onCreate(savedInstanceState)
     }
@@ -38,15 +58,34 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val files = collectSharedFiles(intent)
-        if (files.isEmpty()) return
-        pendingSharedFiles.addAll(files)
-        shareChannel?.invokeMethod("onSharedFiles", null)
+        intent.getStringExtra(EXTRA_ROUTE)?.let { route ->
+            pendingRoute = route
+            notificationChannel?.invokeMethod("onNotificationRoute", route)
+        }
+        if (!isShareIntent(intent)) return
+        // With launchMode="singleTask" the running activity receives the
+        // shared files here instead of a second task. Copying runs off the
+        // main thread so a large file never freezes the UI.
+        val sharedIntent = intent
+        Thread {
+            val files = collectSharedFiles(sharedIntent)
+            if (files.isEmpty()) return@Thread
+            mainHandler.post {
+                pendingSharedFiles.addAll(files)
+                shareChannel?.invokeMethod("onSharedFiles", null)
+            }
+        }.start()
+    }
+
+    private fun isShareIntent(intent: Intent?): Boolean {
+        val action = intent?.action ?: return false
+        return action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "wifiInfo" -> result.success(wifiInfo())
@@ -54,10 +93,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        shareChannel = MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            shareChannelName,
-        ).also { channel ->
+        shareChannel = MethodChannel(messenger, shareChannelName).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "consumeSharedFiles" -> {
@@ -69,15 +105,89 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        MethodChannel(messenger, storageChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "downloadsPath" -> {
+                        try {
+                            result.success(
+                                Environment.getExternalStoragePublicDirectory(
+                                    Environment.DIRECTORY_DOWNLOADS,
+                                ).absolutePath,
+                            )
+                        } catch (error: Exception) {
+                            result.error("storage", error.message, null)
+                        }
+                    }
+                    "saveToDownloads" -> {
+                        val sourcePath = call.argument<String>("sourcePath")
+                        val name = call.argument<String>("name")
+                        val mimeType = call.argument<String>("mimeType")
+                        if (sourcePath == null || name == null) {
+                            result.error("invalid", "Missing file name or path.", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            try {
+                                val location = saveToDownloads(sourcePath, name, mimeType)
+                                mainHandler.post { result.success(location) }
+                            } catch (error: Exception) {
+                                mainHandler.post {
+                                    result.error(
+                                        "save",
+                                        error.message ?: "Could not save the file.",
+                                        null,
+                                    )
+                                }
+                            }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(messenger, fileOpenChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "open" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        val mimeType = call.argument<String>("mimeType")
+                        val error = openFile(path, mimeType)
+                        result.success(error)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        notificationChannel = MethodChannel(
+            messenger,
+            notificationsChannelName,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "requestPermission" -> requestNotificationPermission(result)
+                    "consumeRoute" -> {
+                        val route = pendingRoute
+                        pendingRoute = null
+                        result.success(route)
+                    }
+                    "show" -> {
+                        val id = call.argument<Int>("id") ?: 1
+                        val title = call.argument<String>("title") ?: "Amethyst Ecos"
+                        val body = call.argument<String>("body") ?: ""
+                        val route = call.argument<String>("route")
+                        result.success(showNotification(id, title, body, route))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
     }
+
+    // ------------------------------------------------------------ share sheet
 
     /** Copies shared content URIs into app cache so later reads need no grant. */
     private fun collectSharedFiles(intent: Intent?): List<Map<String, Any?>> {
-        if (intent == null) return emptyList()
-        val action = intent.action
-        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
-            return emptyList()
-        }
+        if (!isShareIntent(intent)) return emptyList()
+        val action = intent!!.action
         val uris = mutableListOf<Uri>()
         val clip = intent.clipData
         if (clip != null) {
@@ -98,10 +208,7 @@ class MainActivity : FlutterActivity() {
         for (uri in uris.distinct()) {
             try {
                 val name = safeDisplayName(displayName(uri))
-                val folder = File(
-                    inbox,
-                    "${System.currentTimeMillis()}_${index}",
-                )
+                val folder = File(inbox, "${System.currentTimeMillis()}_${index}")
                 if (!folder.exists() && !folder.mkdirs()) {
                     Log.w(TAG, "Could not create the shared inbox folder")
                     continue
@@ -188,6 +295,211 @@ class MainActivity : FlutterActivity() {
         return name
     }
 
+    // -------------------------------------------------------------- downloads
+
+    private fun saveToDownloads(
+        sourcePath: String,
+        displayName: String,
+        mimeType: String?,
+    ): String {
+        val source = File(sourcePath)
+        if (!source.exists()) {
+            throw IllegalArgumentException("The file no longer exists.")
+        }
+        val safeName = safeDisplayName(displayName)
+        val mime = mimeType?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                values,
+            ) ?: throw IllegalStateException("Could not create the download entry.")
+            try {
+                val output = resolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Could not open the download entry.")
+                output.use { target ->
+                    source.inputStream().use { input -> input.copyTo(target) }
+                }
+                val done = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                return uri.toString()
+            } catch (error: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw error
+            }
+        }
+        @Suppress("DEPRECATION")
+        val dir = Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_DOWNLOADS,
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("The Downloads folder is not available.")
+        }
+        var target = uniqueFile(dir, safeName)
+        val temp = File(dir, ".amethyst-${System.currentTimeMillis()}.part")
+        source.inputStream().use { input ->
+            FileOutputStream(temp).use { output -> input.copyTo(output) }
+        }
+        if (target.exists()) target = uniqueFile(dir, safeName)
+        if (!temp.renameTo(target)) {
+            temp.delete()
+            throw IllegalStateException("Could not finish saving the download.")
+        }
+        return target.absolutePath
+    }
+
+    private fun uniqueFile(dir: File, name: String): File {
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var candidate = File(dir, name)
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$base ($counter)$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    // ------------------------------------------------------------ open files
+
+    private fun openFile(path: String, mimeType: String?): String? {
+        if (path.isEmpty()) return "The file location is not known."
+        val uri: Uri
+        try {
+            uri = if (path.startsWith("content://")) {
+                Uri.parse(path)
+            } else {
+                val file = File(path)
+                if (!file.exists()) {
+                    return "The downloaded file is no longer in Downloads."
+                }
+                FileProvider.getUriForFile(
+                    this,
+                    "$packageName.fileprovider",
+                    file,
+                )
+            }
+        } catch (error: Exception) {
+            return error.message ?: "Could not access the file."
+        }
+        val type = mimeType?.takeIf { it.isNotBlank() }
+            ?: contentResolver.getType(uri)
+            ?: "*/*"
+        val view = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, type)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return try {
+            startActivity(view)
+            null
+        } catch (_: ActivityNotFoundException) {
+            "No application can open this file."
+        } catch (error: Exception) {
+            error.message ?: "Could not open the file."
+        }
+    }
+
+    // ---------------------------------------------------------- notifications
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
+                NOTIFICATION_CHANNEL_ID,
+                "Amethyst Ecos",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Ecosystem, message and file events"
+                enableLights(true)
+                lightColor = 0xFF9B6BFF.toInt()
+                enableVibration(true)
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun notificationAllowed(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.success(true)
+            return
+        }
+        if (notificationAllowed()) {
+            result.success(true)
+            return
+        }
+        pendingNotificationResult?.success(false)
+        pendingNotificationResult = result
+        requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            NOTIFICATION_PERMISSION_REQUEST_CODE,
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showNotification(
+        id: Int,
+        title: String,
+        body: String,
+        route: String?,
+    ): Boolean {
+        if (!notificationAllowed()) return false
+        try {
+            ensureNotificationChannel()
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (route != null) putExtra(EXTRA_ROUTE, route)
+            }
+            var pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                pendingFlags = pendingFlags or PendingIntent.FLAG_IMMUTABLE
+            }
+            val contentIntent = PendingIntent.getActivity(
+                this,
+                id,
+                intent,
+                pendingFlags,
+            )
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+            } else {
+                Notification.Builder(this)
+            }
+            val notification = builder
+                .setSmallIcon(applicationInfo.icon)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true)
+                .setContentIntent(contentIntent)
+                .build()
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(id, notification)
+            return true
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not show a notification: ${error.message}")
+            return false
+        }
+    }
+
+    // ---------------------------------------------------------------- Wi-Fi
+
     private fun requiredWifiPermissions(): Array<String> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             arrayOf(
@@ -233,6 +545,12 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST_CODE) {
+            val pending = pendingNotificationResult
+            pendingNotificationResult = null
+            pending?.success(notificationAllowed())
+            return
+        }
         if (requestCode != PERMISSION_REQUEST_CODE) return
         val pending = pendingPermissionResult
         pendingPermissionResult = null
@@ -351,11 +669,17 @@ class MainActivity : FlutterActivity() {
         val pending = pendingPermissionResult
         pendingPermissionResult = null
         pending?.success(false)
+        val notificationPending = pendingNotificationResult
+        pendingNotificationResult = null
+        notificationPending?.success(false)
         super.onDestroy()
     }
 
     companion object {
         private const val PERMISSION_REQUEST_CODE = 45231
-        private const val TAG = "AmethystEcos"
+        private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 45232
+        private const val NOTIFICATION_CHANNEL_ID = "amethystecos_events"
+        private const val EXTRA_ROUTE = "amethyst_route"
+        private const val TAG = "Amethyst"
     }
 }

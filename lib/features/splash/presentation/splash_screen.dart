@@ -4,7 +4,11 @@ import '../../../core/constants/app_info.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/branding/amethyst_shard.dart';
 
-/// The first screen: the shard forms, the wordmark fades in.
+/// The first screen: the shard forms, the wordmark and tagline fade in.
+///
+/// The tagline rises a few pixels while its letter spacing settles, to match
+/// the faceted Amethyst Shard motion. The animation is short and stops on its
+/// own, so it stays cheap on every device.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
@@ -16,18 +20,31 @@ class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 1600),
+    duration: const Duration(milliseconds: 2000),
   )..forward();
 
   late final Animation<double> _shardScale = CurvedAnimation(
     parent: _controller,
-    curve: const Interval(0, 0.65, curve: Curves.easeOutBack),
+    curve: const Interval(0, 0.55, curve: Curves.easeOutBack),
   );
 
   late final Animation<double> _textFade = CurvedAnimation(
     parent: _controller,
-    curve: const Interval(0.4, 1, curve: Curves.easeOutCubic),
+    curve: const Interval(0.3, 0.8, curve: Curves.easeOutCubic),
   );
+
+  late final Animation<double> _taglineFade = CurvedAnimation(
+    parent: _controller,
+    curve: const Interval(0.55, 1, curve: Curves.easeOutCubic),
+  );
+
+  late final Animation<Offset> _taglineSlide =
+      Tween<Offset>(begin: const Offset(0, 0.45), end: Offset.zero).animate(
+        CurvedAnimation(
+          parent: _controller,
+          curve: const Interval(0.55, 1, curve: Curves.easeOutCubic),
+        ),
+      );
 
   @override
   void dispose() {
@@ -38,6 +55,7 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     final TextTheme text = Theme.of(context).textTheme;
+    final bool animate = !MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -45,19 +63,20 @@ class _SplashScreenState extends State<SplashScreen>
         child: AnimatedBuilder(
           animation: _controller,
           builder: (context, _) {
+            final double taglineValue = animate ? _taglineFade.value : 1.0;
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Transform.scale(
-                  scale: 0.6 + 0.4 * _shardScale.value,
+                  scale: 0.6 + 0.4 * (animate ? _shardScale.value : 1.0),
                   child: Opacity(
-                    opacity: _controller.value.clamp(0, 1),
+                    opacity: animate ? _controller.value.clamp(0, 1) : 1.0,
                     child: const AmethystShard(size: 132),
                   ),
                 ),
                 const SizedBox(height: 30),
                 Opacity(
-                  opacity: _textFade.value,
+                  opacity: animate ? _textFade.value : 1.0,
                   child: Column(
                     children: [
                       Text(
@@ -68,21 +87,31 @@ class _SplashScreenState extends State<SplashScreen>
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        AppInfo.tagline,
-                        style: text.bodyMedium?.copyWith(
-                          color: AmethystColors.textSecondary,
-                          letterSpacing: 2.4,
-                          fontSize: 12,
+                      const SizedBox(height: 10),
+                      SlideTransition(
+                        position: animate
+                            ? _taglineSlide
+                            : const AlwaysStoppedAnimation(Offset.zero),
+                        child: Opacity(
+                          opacity: taglineValue,
+                          child: Text(
+                            AppInfo.tagline,
+                            textAlign: TextAlign.center,
+                            style: text.bodyMedium?.copyWith(
+                              color: AmethystColors.amethystLight,
+                              letterSpacing: 1.8,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 46),
+                const SizedBox(height: 40),
                 SizedBox(
-                  width: 120,
+                  width: 140,
                   height: 2,
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(99),
@@ -90,9 +119,9 @@ class _SplashScreenState extends State<SplashScreen>
                       children: [
                         ColoredBox(color: Colors.white.withValues(alpha: 0.08)),
                         FractionallySizedBox(
-                          widthFactor: Curves.easeInOut.transform(
-                            _controller.value,
-                          ),
+                          widthFactor: animate
+                              ? Curves.easeInOut.transform(_controller.value)
+                              : 1.0,
                           child: const DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: AmethystColors.accentLine,

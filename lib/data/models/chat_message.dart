@@ -4,8 +4,16 @@ import 'package:flutter/foundation.dart';
 
 import 'file_attachment.dart';
 
-/// How a message reached the other members.
-enum MessageStatus { queued, sent, delivered }
+/// Delivery and read state of a message from the sender's point of view.
+///
+/// - [queued]/[sent]: waiting for a delivery acknowledgement (clock icon).
+/// - [delivered]: every intended recipient acknowledged delivery (two grey
+///   ticks).
+/// - [seen]: at least one recipient viewed the message in a group (one blue
+///   tick), or the only recipient viewed it in a one-to-one table.
+/// - [seenAll]: every intended recipient in a group viewed the message (two
+///   blue ticks).
+enum MessageStatus { queued, sent, delivered, seen, seenAll }
 
 enum MessageKind { text, file }
 
@@ -34,6 +42,9 @@ class ChatMessage {
     this.mine = false,
     this.seq = 0,
     this.protocolVersion = 1,
+    this.recipients = const [],
+    this.deliveredTo = const {},
+    this.readBy = const {},
   });
 
   final String id;
@@ -55,9 +66,27 @@ class ChatMessage {
   /// Protocol version the message was written with.
   final int protocolVersion;
 
+  /// Devices that were members (other than the sender) when the message was
+  /// sent. Kept as a snapshot so later membership changes do not rewrite
+  /// historical receipt states.
+  final List<String> recipients;
+
+  /// Recipients that confirmed delivery.
+  final Set<String> deliveredTo;
+
+  /// Recipients that confirmed they viewed the message. On a receiving
+  /// device this holds the local device ID once the table was opened.
+  final Set<String> readBy;
+
   bool get isFile => kind == MessageKind.file && attachment != null;
 
-  ChatMessage copyWith({MessageStatus? status, bool? mine}) {
+  ChatMessage copyWith({
+    MessageStatus? status,
+    bool? mine,
+    List<String>? recipients,
+    Set<String>? deliveredTo,
+    Set<String>? readBy,
+  }) {
     return ChatMessage(
       id: id,
       ecosystemId: ecosystemId,
@@ -71,6 +100,9 @@ class ChatMessage {
       mine: mine ?? this.mine,
       seq: seq,
       protocolVersion: protocolVersion,
+      recipients: recipients ?? this.recipients,
+      deliveredTo: deliveredTo ?? this.deliveredTo,
+      readBy: readBy ?? this.readBy,
     );
   }
 
@@ -86,6 +118,9 @@ class ChatMessage {
     'status': status.name,
     'seq': seq,
     'protocolVersion': protocolVersion,
+    if (recipients.isNotEmpty) 'recipients': recipients,
+    if (deliveredTo.isNotEmpty) 'deliveredTo': deliveredTo.toList(),
+    if (readBy.isNotEmpty) 'readBy': readBy.toList(),
   };
 
   factory ChatMessage.fromJson(
@@ -107,6 +142,14 @@ class ChatMessage {
       }
     }
     final bool isFile = rawKind == MessageKind.file.name && attachment != null;
+    List<String> stringList(Object? raw) {
+      if (raw is! List) return const [];
+      return [
+        for (final Object? item in raw)
+          if (item is String && item.isNotEmpty) item,
+      ];
+    }
+
     return ChatMessage(
       id: json['id']! as String,
       ecosystemId: (json['ecosystemId'] as String?) ?? '',
@@ -125,6 +168,9 @@ class ChatMessage {
       mine: mineDeviceId != null && mineDeviceId == senderId,
       seq: (json['seq'] as num?)?.toInt() ?? 0,
       protocolVersion: (json['protocolVersion'] as num?)?.toInt() ?? 1,
+      recipients: stringList(json['recipients']),
+      deliveredTo: stringList(json['deliveredTo']).toSet(),
+      readBy: stringList(json['readBy']).toSet(),
     );
   }
 }

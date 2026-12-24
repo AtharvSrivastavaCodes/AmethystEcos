@@ -1,4 +1,4 @@
-// Native Linux secure storage for AmethystEcos.
+// Native Linux secure storage for Amethyst Ecos.
 //
 // Uses the libsecret C API directly. All failures are returned as method
 // channel errors, never as C++ exceptions, because an exception that leaves a
@@ -6,7 +6,7 @@
 //
 // Secrets are stored as libsecret items in the default collection with
 // attributes (account, key). The application ID keeps items private to
-// AmethystEcos. When no Secret Service provider is running, the channel first
+// Amethyst Ecos. When no Secret Service provider is running, the channel first
 // asks the session D-Bus to activate org.freedesktop.secrets and then tries
 // the standard systemd user units of common providers. It never stores a key
 // in plain text.
@@ -166,7 +166,7 @@ std::string recoveryInstructions(
   std::string out;
   if (!dbusAvailable) {
     out +=
-        "Start AmethystEcos from your desktop session, or set "
+        "Start Amethyst Ecos from your desktop session, or set "
         "DBUS_SESSION_BUS_ADDRESS so a session D-Bus is available.";
     return out;
   }
@@ -211,7 +211,7 @@ std::string recoveryInstructions(
       "    and start or enable it for your user session.\n"
       "  KDE Plasma: KWallet can provide Secret Service when its keyring is\n"
       "    unlocked. If it does not, install gnome-keyring or oo7-daemon.\n"
-      "\nAmethystEcos never writes its private device key to a plain file.";
+      "\nAmethyst Ecos never writes its private device key to a plain file.";
   return out;
 }
 
@@ -446,7 +446,7 @@ FlMethodResponse* handleWrite(const gchar* key, const gchar* value) {
 
   g_autoptr(GError) error = nullptr;
   gboolean stored = secret_password_store_sync(
-      &kItemSchema, SECRET_COLLECTION_DEFAULT, "AmethystEcos device key",
+      &kItemSchema, SECRET_COLLECTION_DEFAULT, "Amethyst Ecos device key",
       value, nullptr, &error, "account", kAccountId, "key", key, nullptr);
   if (error != nullptr) {
     return secretError("Storing the device key in the keyring", error);

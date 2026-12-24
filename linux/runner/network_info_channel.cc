@@ -1,4 +1,4 @@
-// Native Linux network diagnostics for AmethystEcos.
+// Native Linux network diagnostics for Amethyst Ecos.
 //
 // Reads Wi-Fi state and SSID from NetworkManager over the system D-Bus. When
 // NetworkManager is absent, it falls back to sysfs so a wireless interface is

@@ -1,6 +1,6 @@
 // Branding asset generator.
 //
-// Renders the AmethystEcos icon with the same painter the app uses, then
+// Renders the Amethyst Ecos icon with the same painter the app uses, then
 // writes every launcher size. Run it after changing the logo:
 //
 //   flutter test tool/generate_branding_test.dart

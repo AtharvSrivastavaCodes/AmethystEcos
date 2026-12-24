@@ -9,6 +9,7 @@
 #include "win32_window.h"
 
 class FileDropTarget;
+class NotificationTray;
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -33,6 +34,9 @@ class FlutterWindow : public Win32Window {
 
   // Native OLE drop target for file drag-and-drop into the window.
   FileDropTarget* drop_target_ = nullptr;
+
+  // Native tray notification surface.
+  NotificationTray* notification_tray_ = nullptr;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

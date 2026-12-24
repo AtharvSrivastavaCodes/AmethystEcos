@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-/// The complete colour palette of AmethystEcos.
+/// The complete colour palette of Amethyst Ecos.
 ///
 /// Colours are taken from a Minecraft amethyst shard: a deep violet body with
 /// light lavender highlights, a magenta "bloom" from amethyst clusters and a

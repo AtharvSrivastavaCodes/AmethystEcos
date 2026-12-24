@@ -1,11 +1,14 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:cryptography/dart.dart' show DartSha256;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/file_attachment.dart';
 import '../net/protocol.dart';
+import 'download_location_service.dart';
 
 /// A clear, user-visible file transfer failure.
 class FileTransferException implements Exception {
@@ -74,23 +77,39 @@ class ReceiveSession {
 ///
 /// - `shared/<ecosystemId>/<fileId>`: complete shared files, served to members.
 /// - `transfers/<ecosystemId>__<fileId>.part`: incomplete incoming data.
-/// - `downloads/<ecosystemId>/<original name>`: verified copies saved for the
-///   user after a download. Names are made collision-safe.
+/// - `downloads/<ecosystemId>/<original name>` (legacy): copies saved by
+///   older releases inside the app folder. Kept for migration and never
+///   deleted automatically.
 ///
-/// Shared files are always addressed by their random file ID, never by a
-/// user-supplied path, so filenames cannot escape these folders.
+/// Verified downloads are saved in the operating system's standard Downloads
+/// folder (see [DownloadLocationService]). Shared files are always addressed
+/// by their random file ID, never by a user-supplied path, so filenames cannot
+/// escape these folders.
 class FileTransferService {
-  FileTransferService(this.root)
-    : sharedRoot = Directory('${root.path}${Platform.pathSeparator}shared'),
-      transferRoot = Directory(
-        '${root.path}${Platform.pathSeparator}transfers',
-      ),
-      downloadRoot = Directory(
-        '${root.path}${Platform.pathSeparator}downloads',
-      );
+  FileTransferService(
+    this.root, {
+    Directory? downloadDirectory,
+    this.useAndroidMediaStore = false,
+  }) : sharedRoot = Directory('${root.path}${Platform.pathSeparator}shared'),
+       transferRoot = Directory(
+         '${root.path}${Platform.pathSeparator}transfers',
+       ),
+       legacyDownloadRoot = Directory(
+         '${root.path}${Platform.pathSeparator}downloads',
+       ),
+       downloadRoot =
+           downloadDirectory ??
+           Directory('${root.path}${Platform.pathSeparator}downloads');
 
   /// Opens the service in the same application-support root as the database.
-  static Future<FileTransferService> open({Directory? storageDirectory}) async {
+  ///
+  /// In production, downloads go to the system Downloads directory. When a
+  /// custom [storageDirectory] is given (tests), downloads stay inside it
+  /// unless [downloadDirectory] is set explicitly.
+  static Future<FileTransferService> open({
+    Directory? storageDirectory,
+    Directory? downloadDirectory,
+  }) async {
     final Directory root;
     if (storageDirectory != null) {
       root = storageDirectory;
@@ -99,13 +118,34 @@ class FileTransferService {
       root = Directory('${base.path}${Platform.pathSeparator}amethystecos');
     }
     await root.create(recursive: true);
-    return FileTransferService(root);
+    if (downloadDirectory != null) {
+      await downloadDirectory.create(recursive: true);
+      return FileTransferService(root, downloadDirectory: downloadDirectory);
+    }
+    if (storageDirectory != null) {
+      final Directory local = Directory(
+        '${root.path}${Platform.pathSeparator}downloads',
+      );
+      await local.create(recursive: true);
+      return FileTransferService(root, downloadDirectory: local);
+    }
+    final Directory systemDownloads = await DownloadLocationService.resolve();
+    return FileTransferService(
+      root,
+      downloadDirectory: systemDownloads,
+      useAndroidMediaStore: !kIsWeb && Platform.isAndroid,
+    );
   }
 
   final Directory root;
   final Directory sharedRoot;
   final Directory transferRoot;
+  final Directory legacyDownloadRoot;
   final Directory downloadRoot;
+
+  /// True when verified downloads should be inserted through Android
+  /// MediaStore instead of writing directly into [downloadRoot].
+  final bool useAndroidMediaStore;
 
   void _checkIds(String ecosystemId, String fileId) {
     if (!FileLimits.isEcosystemId(ecosystemId)) {
@@ -196,10 +236,23 @@ class FileTransferService {
   }
 
   /// Streams [file] through SHA-256 without loading it all into memory.
+  ///
+  /// Hashing runs in a short-lived isolate so a large transfer never blocks
+  /// the Flutter UI isolate on Windows, Linux or Android.
   Future<String> sha256File(File file) async {
+    final String path = file.path;
+    try {
+      return await Isolate.run(() => _hashFileInIsolate(path));
+    } on Object {
+      // Falling back in-process keeps hashing working in restricted hosts.
+      return _hashFileInIsolate(path);
+    }
+  }
+
+  static Future<String> _hashFileInIsolate(String path) async {
     final DartSha256 algorithm = const DartSha256();
     final sink = algorithm.newHashSink();
-    await for (final List<int> chunk in file.openRead()) {
+    await for (final List<int> chunk in File(path).openRead()) {
       sink.add(chunk);
     }
     sink.close();
@@ -239,20 +292,16 @@ class FileTransferService {
     }
     await transferRoot.create(recursive: true);
     final File part = _partFile(ecosystemId, fileId);
-    final DartSha256 algorithm = const DartSha256();
-    final sink = algorithm.newHashSink();
     final IOSink out = part.openWrite();
     int copied = 0;
     try {
       await for (final List<int> chunk in source.openRead()) {
-        sink.add(chunk);
         out.add(chunk);
         copied += chunk.length;
         onProgress?.call(copied);
       }
       await out.flush();
       await out.close();
-      sink.close();
     } on Object {
       try {
         await out.close();
@@ -268,8 +317,8 @@ class FileTransferService {
         'The file changed while it was being copied. Try again.',
       );
     }
-    final hash = await sink.hash();
-    final String sha256 = _hex(hash.bytes);
+    // Hash off the UI isolate after the copy finishes.
+    final String sha256 = await sha256File(part);
     final Directory dir = _ecosystemDir(sharedRoot, ecosystemId);
     await dir.create(recursive: true);
     final File destination = sharedFile(ecosystemId, fileId);
@@ -426,50 +475,41 @@ class FileTransferService {
     }
   }
 
-  /// Saves a verified file into the application's downloads folder.
+  /// Saves a verified file into the system Downloads directory.
   ///
   /// Existing user files are never overwritten: a numeric suffix is added.
+  /// On Android the file is inserted through MediaStore so it is visible in
+  /// the system file manager. On desktop it is streamed into a temp file and
+  /// renamed into place, so a partial copy never appears as a finished file.
   Future<File> exportDownload({
     required String ecosystemId,
     required String fileName,
     required File source,
+    String? mimeType,
   }) async {
-    final Directory dir = _ecosystemDir(downloadRoot, ecosystemId);
-    await dir.create(recursive: true);
     final String safeName = sanitizeFileName(fileName);
-    final int dot = safeName.lastIndexOf('.');
-    final String base = dot > 0 ? safeName.substring(0, dot) : safeName;
-    final String extension = dot > 0 ? safeName.substring(dot) : '';
-    File destination = File('${dir.path}${Platform.pathSeparator}$safeName');
-    int counter = 1;
-    while (await destination.exists()) {
-      destination = File(
-        '${dir.path}${Platform.pathSeparator}$base ($counter)$extension',
-      );
-      counter++;
+    if (useAndroidMediaStore) {
+      final String location =
+          await DownloadLocationService.saveToAndroidDownloads(
+            sourcePath: source.path,
+            fileName: safeName,
+            mimeType: mimeType,
+          );
+      return File(location);
     }
-    final IOSink out = destination.openWrite();
-    try {
-      await out.addStream(source.openRead());
-      await out.flush();
-      await out.close();
-    } on Object {
-      try {
-        await out.close();
-      } on Object {
-        // Already closed.
-      }
-      await _deleteQuietly(destination);
-      rethrow;
-    }
-    return destination;
+    return DownloadLocationService.writeUniqueFile(
+      directory: downloadRoot,
+      fileName: safeName,
+      source: source.openRead(),
+    );
   }
 
-  /// Removes all shared files, partial transfers and saved copies of one
-  /// ecosystem. Never touches another ecosystem's folder.
+  /// Removes all shared files, partial transfers and legacy app copies of one
+  /// ecosystem. User files in the system Downloads directory are never
+  /// deleted.
   Future<void> deleteEcosystemData(String ecosystemId) async {
     if (!FileLimits.isEcosystemId(ecosystemId)) return;
-    for (final Directory base in [sharedRoot, downloadRoot]) {
+    for (final Directory base in [sharedRoot, legacyDownloadRoot]) {
       final Directory dir = _ecosystemDir(base, ecosystemId);
       if (await dir.exists()) await dir.delete(recursive: true);
     }

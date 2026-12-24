@@ -17,7 +17,7 @@ Recommends:     gnome-keyring
 %global __requires_exclude ^(libflutter_linux_gtk\.so|libflutter_secure_storage_linux_plugin\.so|libapp\.so|libsqlite3\.so|libdartjni\.so).*$
 
 %description
-AmethystEcos lets devices on the same local network discover each other,
+Amethyst Ecos lets devices on the same local network discover each other,
 form independent ecosystems and chat in a private Amethyst Table per
 ecosystem. It needs no account, no cloud service and no internet
 connection. Device identities are Ed25519 keys; the private seed is kept
@@ -67,5 +67,5 @@ if command -v gtk-update-icon-cache >/dev/null 2>&1; then
 fi
 
 %changelog
-* Fri Dec 18 2026 AmethystEcos <hello@amethystecos.local> - 1.0.0-1
+* Fri Dec 18 2026 Amethyst Ecos <hello@amethystecos.local> - 1.0.0-1
 - First release: identity, discovery, invitations, ecosystems, Amethyst Table.

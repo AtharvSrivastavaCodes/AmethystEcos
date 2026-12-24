@@ -44,7 +44,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      AmethystEcosApp(enableSplash: false, controller: controller),
+      AmethystApp(enableSplash: false, controller: controller),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 700));

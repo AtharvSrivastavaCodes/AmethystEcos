@@ -10,8 +10,8 @@ import 'features/splash/presentation/splash_gate.dart';
 import 'state/ecosystem_controller.dart';
 
 /// Root widget: owns the controller, the theme and the launch flow.
-class AmethystEcosApp extends StatefulWidget {
-  const AmethystEcosApp({super.key, this.enableSplash = true, this.controller});
+class AmethystApp extends StatefulWidget {
+  const AmethystApp({super.key, this.enableSplash = true, this.controller});
 
   /// Set to false in tests to jump straight to the shell.
   final bool enableSplash;
@@ -20,10 +20,10 @@ class AmethystEcosApp extends StatefulWidget {
   final EcosystemController? controller;
 
   @override
-  State<AmethystEcosApp> createState() => _AmethystEcosAppState();
+  State<AmethystApp> createState() => _AmethystAppState();
 }
 
-class _AmethystEcosAppState extends State<AmethystEcosApp> {
+class _AmethystAppState extends State<AmethystApp> {
   late final EcosystemController _controller =
       widget.controller ?? EcosystemController();
   late final bool _ownsController = widget.controller == null;

@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_colors.dart';
 
-/// The AmethystEcos mark: a faceted amethyst shard with an inner glow.
+/// The Amethyst Ecos mark: a faceted amethyst shard with an inner glow.
 class AmethystShard extends StatelessWidget {
   const AmethystShard({
     super.key,

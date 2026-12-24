@@ -8,11 +8,11 @@ platform: linux
 version: 1.0.0
 section: net
 priority: optional
-maintainer: AmethystEcos <hello@amethystecos.local>
+maintainer: Amethyst Ecos <hello@amethystecos.local>
 description: |
   Grow a local ecosystem from the devices on your Wi-Fi.
-  AmethystEcos discovers Windows, Linux and Android shards on one network.
-vendor: AmethystEcos
+  Amethyst Ecos discovers Windows, Linux and Android shards on one network.
+vendor: Amethyst Ecos
 homepage: https://github.com/amethystecos/amethystecos
 license: MIT
 contents:

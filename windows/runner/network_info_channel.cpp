@@ -1,4 +1,4 @@
-// Native Windows network diagnostics for AmethystEcos.
+// Native Windows network diagnostics for Amethyst Ecos.
 //
 // Reports Wi-Fi state and SSID through the WLAN API and the active transport
 // through GetAdaptersAddresses. All failures are returned as values; the
@@ -117,7 +117,7 @@ EncodableMap QueryWifi() {
           state = "connected";
           permission = "denied";
           message =
-              "Turn on location access for AmethystEcos in Windows Settings "
+              "Turn on location access for Amethyst Ecos in Windows Settings "
               "to show the Wi-Fi name.";
           break;
         }

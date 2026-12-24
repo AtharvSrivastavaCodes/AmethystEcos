@@ -49,7 +49,7 @@ class _DevicesPageState extends State<DevicesPage> {
         eyebrow: 'Network',
         title: 'Devices',
         subtitle: controller.isScanning
-            ? 'Looking for AmethystEcos devices on this Wi-Fi…'
+            ? 'Looking for Amethyst Ecos devices on this Wi-Fi…'
             : '${controller.onlineCount} of ${controller.devices.length} '
                   '${controller.devices.length == 1 ? 'device' : 'devices'} online '
                   'on this network.',
@@ -463,6 +463,16 @@ class _DeviceActionsSheet extends StatelessWidget {
                         showInviteSheet(context, device);
                       },
                     ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: () =>
+                          _confirmRemove(context, controller, device),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AmethystColors.danger,
+                      ),
+                      icon: const Icon(Icons.link_off_rounded, size: 17),
+                      label: const Text('Remove device'),
+                    ),
                   ],
                 ),
               ),
@@ -472,6 +482,50 @@ class _DeviceActionsSheet extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _confirmRemove(
+  BuildContext context,
+  EcosystemController controller,
+  EcosystemDevice device,
+) async {
+  final bool? confirmed = await showDialog<bool>(
+    context: context,
+    builder: (BuildContext dialogContext) => AlertDialog(
+      title: Text('Remove ${device.name}?'),
+      content: Text(
+        'This forgets ${device.name} on this device and blocks it from '
+        'reconnecting with its old credentials. Ecosystems you created will '
+        'remove it as a member. Chat history and files are not deleted, and '
+        'data on ${device.name} is not touched.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          style: TextButton.styleFrom(foregroundColor: AmethystColors.danger),
+          child: const Text('Remove'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return;
+  final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+  final NavigatorState navigator = Navigator.of(context);
+  final bool removed = await controller.removeDevice(device.id);
+  navigator.pop();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(
+        removed
+            ? '${device.name} was removed.'
+            : 'Could not remove ${device.name}.',
+      ),
+    ),
+  );
 }
 
 class _InviteSheet extends StatelessWidget {

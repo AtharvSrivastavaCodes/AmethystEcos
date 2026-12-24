@@ -134,6 +134,14 @@ runtime_data/
 # Widget preview related
 .widget_preview/
 
+# Test and analysis artifacts
+/test/failures/
+*.vart
+*.dill
+.flutter-plugins-dependencies.lock
+coverage/
+doc/api/
+
 # OS clutter
 Thumbs.db
 desktop.ini
