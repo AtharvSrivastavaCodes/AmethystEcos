@@ -6,6 +6,7 @@ import '../../../shared/widgets/branding/amethyst_shard.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../shared/widgets/glow_button.dart';
 import '../../../state/ecosystem_controller.dart';
+import '../../background/presentation/background_preference_page.dart';
 
 /// First-launch step: the user gives this device its display name.
 ///
@@ -22,6 +23,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
   late final TextEditingController _name;
   bool _busy = false;
   String? _error;
+  int _step = 0;
+  String _pendingName = '';
 
   @override
   void initState() {
@@ -44,16 +47,24 @@ class _OnboardingPageState extends State<OnboardingPage> {
       setState(() => _error = 'Enter a name for this device.');
       return;
     }
+    // Step 2 asks for the background preference on first launch.
     setState(() {
-      _busy = true;
+      _pendingName = value;
       _error = null;
+      _step = 1;
     });
+  }
+
+  Future<void> _completeBackground(bool enabled) async {
+    if (_busy) return;
+    setState(() => _busy = true);
     final bool ok = await EcosystemScope.read(context)
-        .completeOnboarding(value);
+        .completeOnboarding(_pendingName, backgroundMode: enabled);
     if (!mounted) return;
     if (!ok) {
       setState(() {
         _busy = false;
+        _step = 0;
         _error = 'Could not save the device name. Try again.';
       });
       return;
@@ -65,6 +76,39 @@ class _OnboardingPageState extends State<OnboardingPage> {
   Widget build(BuildContext context) {
     final EcosystemController controller = EcosystemScope.of(context);
     final TextTheme text = Theme.of(context).textTheme;
+
+    if (_step == 1) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 540),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => setState(() => _step = 0),
+                        icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                        label: const Text('Back'),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    BackgroundPreferenceView(onChoose: _completeBackground),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: Colors.transparent,

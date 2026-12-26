@@ -34,6 +34,35 @@ abstract final class Wire {
     return '$appTag|$version|$type|$from|$timestampMs|$nonce|${jsonEncode(body)}';
   }
 
+  /// Canonical bytes signed by the original author of a chat or file message.
+  ///
+  /// A relay signs the outer frame with its own key, so the receiver needs a
+  /// separate author signature to prove who wrote the message. Every field
+  /// that affects what is shown, stored or synced is covered.
+  static String canonicalMessage({
+    required String messageId,
+    required String ecosystemId,
+    required String senderId,
+    required int seq,
+    required int sentAt,
+    required String kind,
+    required String body,
+    Map<String, Object?>? attachment,
+  }) {
+    return '$appTag|msg|$version|${jsonEncode([messageId, ecosystemId, senderId, seq, sentAt, kind, body, attachment])}';
+  }
+
+  /// Canonical bytes signed by the device that actually acknowledged a message
+  /// or reported that it was read. A relay forwards the original signature.
+  static String canonicalReceipt({
+    required String type,
+    required String authorId,
+    required String ecosystemId,
+    required List<String> messageIds,
+  }) {
+    return '$appTag|receipt|$version|${jsonEncode([type, authorId, ecosystemId, messageIds])}';
+  }
+
   static String randomNonce([int bytes = 12]) {
     final Random random = Random.secure();
     final List<int> data = List<int>.generate(

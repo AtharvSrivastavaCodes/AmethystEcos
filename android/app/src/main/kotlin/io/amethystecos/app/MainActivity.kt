@@ -23,6 +23,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -35,24 +36,40 @@ class MainActivity : FlutterActivity() {
     private val shareChannelName = "io.amethystecos/share"
     private val storageChannelName = "io.amethystecos/storage"
     private val notificationsChannelName = "io.amethystecos/notifications"
+    private val backgroundChannelName = "io.amethystecos/background"
     private val fileOpenChannelName = "io.amethystecos/file_open"
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingNotificationResult: MethodChannel.Result? = null
     private var shareChannel: MethodChannel? = null
     private var notificationChannel: MethodChannel? = null
+    private var backgroundChannel: MethodChannel? = null
     private var pendingRoute: String? = null
     private val pendingSharedFiles = mutableListOf<Map<String, Any?>>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Copy shared files before Flutter starts so a cold start never loses
-        // the incoming content URI. A recreated activity skips its old intent.
+        // A recreated activity skips its old intent. Cold-start shares are
+        // copied on a worker thread so a large file never blocks the UI thread
+        // during startup (PLAT-005). Dart either consumes the files or receives
+        // onSharedFiles when the copy finishes.
         if (savedInstanceState == null) {
-            pendingSharedFiles.addAll(collectSharedFiles(intent))
             pendingRoute = intent?.getStringExtra(EXTRA_ROUTE)
+            deliverSharedFiles(intent)
         }
         super.onCreate(savedInstanceState)
+    }
+
+    private fun deliverSharedFiles(sourceIntent: Intent?) {
+        if (!isShareIntent(sourceIntent)) return
+        Thread {
+            val files = collectSharedFiles(sourceIntent)
+            if (files.isEmpty()) return@Thread
+            mainHandler.post {
+                pendingSharedFiles.addAll(files)
+                shareChannel?.invokeMethod("onSharedFiles", null)
+            }
+        }.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -62,19 +79,10 @@ class MainActivity : FlutterActivity() {
             pendingRoute = route
             notificationChannel?.invokeMethod("onNotificationRoute", route)
         }
-        if (!isShareIntent(intent)) return
         // With launchMode="singleTask" the running activity receives the
         // shared files here instead of a second task. Copying runs off the
         // main thread so a large file never freezes the UI.
-        val sharedIntent = intent
-        Thread {
-            val files = collectSharedFiles(sharedIntent)
-            if (files.isEmpty()) return@Thread
-            mainHandler.post {
-                pendingSharedFiles.addAll(files)
-                shareChannel?.invokeMethod("onSharedFiles", null)
-            }
-        }.start()
+        deliverSharedFiles(intent)
     }
 
     private fun isShareIntent(intent: Intent?): Boolean {
@@ -157,6 +165,9 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // Create every category channel up front so users can manage them in
+        // Android system settings before the first notification arrives.
+        for (category in NOTIFICATION_CATEGORIES) ensureNotificationChannel(category)
         notificationChannel = MethodChannel(
             messenger,
             notificationsChannelName,
@@ -164,6 +175,7 @@ class MainActivity : FlutterActivity() {
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "requestPermission" -> requestNotificationPermission(result)
+                    "getStatus" -> result.success(notificationStatus())
                     "consumeRoute" -> {
                         val route = pendingRoute
                         pendingRoute = null
@@ -174,12 +186,60 @@ class MainActivity : FlutterActivity() {
                         val title = call.argument<String>("title") ?: "Amethyst Ecos"
                         val body = call.argument<String>("body") ?: ""
                         val route = call.argument<String>("route")
-                        result.success(showNotification(id, title, body, route))
+                        val category = call.argument<String>("category")
+                        result.success(showNotification(id, title, body, route, category))
                     }
                     else -> result.notImplemented()
                 }
             }
         }
+        backgroundChannel = MethodChannel(
+            messenger,
+            backgroundChannelName,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getStatus" -> result.success(backgroundStatus())
+                    "setBackgroundService" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val ok = if (enabled) {
+                            BackgroundService.start(this)
+                        } else {
+                            BackgroundService.stop(this)
+                        }
+                        // Give the service a moment to enter the foreground.
+                        mainHandler.postDelayed({ result.success(ok) }, 150)
+                    }
+                    "setAutoStart" -> result.success(false)
+                    "updateStatus" -> result.success(null)
+                    "showWindow" -> {
+                        val intent = Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        }
+                        startActivity(intent)
+                        result.success(null)
+                    }
+                    "quit" -> {
+                        BackgroundService.stop(this)
+                        finishAndRemoveTask()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    private fun backgroundStatus(): Map<String, Any?> {
+        val running = BackgroundService.running
+        return mapOf(
+            "supported" to true,
+            "autoStart" to false,
+            "backgroundActive" to running,
+            "trayAvailable" to false,
+            "foregroundService" to running,
+        )
     }
 
     // ------------------------------------------------------------ share sheet
@@ -411,15 +471,31 @@ class MainActivity : FlutterActivity() {
 
     // ---------------------------------------------------------- notifications
 
-    private fun ensureNotificationChannel() {
+    private fun channelIdFor(category: String?): String = when (category) {
+        "messages" -> "amethystecos_messages"
+        "invitations" -> "amethystecos_invitations"
+        "devices" -> "amethystecos_devices"
+        "files" -> "amethystecos_files"
+        else -> "amethystecos_ecosystem"
+    }
+
+    private fun channelNameFor(category: String?): String = when (category) {
+        "messages" -> "Messages"
+        "invitations" -> "Ecosystem invitations"
+        "devices" -> "Device activity"
+        "files" -> "File sharing"
+        else -> "Ecosystem activity"
+    }
+
+    private fun ensureNotificationChannel(category: String?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
-                NOTIFICATION_CHANNEL_ID,
-                "Amethyst Ecos",
+                channelIdFor(category),
+                channelNameFor(category),
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Ecosystem, message and file events"
+                description = "Amethyst Ecos ${channelNameFor(category).lowercase()} events"
                 enableLights(true)
                 lightColor = 0xFF9B6BFF.toInt()
                 enableVibration(true)
@@ -430,15 +506,21 @@ class MainActivity : FlutterActivity() {
 
     private fun notificationAllowed(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
+            ) return false
         }
-        return true
+        // Also catches an app-level notification block from system settings.
+        return NotificationManagerCompat.from(this).areNotificationsEnabled()
+    }
+
+    private fun notificationStatus(): Map<String, Any?> {
+        return mapOf("granted" to notificationAllowed())
     }
 
     private fun requestNotificationPermission(result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            result.success(true)
+            result.success(notificationAllowed())
             return
         }
         if (notificationAllowed()) {
@@ -459,10 +541,11 @@ class MainActivity : FlutterActivity() {
         title: String,
         body: String,
         route: String?,
+        category: String?,
     ): Boolean {
         if (!notificationAllowed()) return false
         try {
-            ensureNotificationChannel()
+            ensureNotificationChannel(category)
             val intent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 if (route != null) putExtra(EXTRA_ROUTE, route)
@@ -478,12 +561,12 @@ class MainActivity : FlutterActivity() {
                 pendingFlags,
             )
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+                Notification.Builder(this, channelIdFor(category))
             } else {
                 Notification.Builder(this)
             }
             val notification = builder
-                .setSmallIcon(applicationInfo.icon)
+                .setSmallIcon(R.drawable.ic_stat_amethyst)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setAutoCancel(true)
@@ -678,8 +761,14 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val PERMISSION_REQUEST_CODE = 45231
         private const val NOTIFICATION_PERMISSION_REQUEST_CODE = 45232
-        private const val NOTIFICATION_CHANNEL_ID = "amethystecos_events"
         private const val EXTRA_ROUTE = "amethyst_route"
         private const val TAG = "Amethyst"
+        private val NOTIFICATION_CATEGORIES = listOf(
+            "messages",
+            "invitations",
+            "devices",
+            "files",
+            "ecosystem",
+        )
     }
 }

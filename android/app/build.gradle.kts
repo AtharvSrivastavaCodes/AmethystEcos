@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
@@ -6,13 +7,24 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Optional release signing: add android/key.properties with storeFile,
-// storePassword, keyAlias and keyPassword to sign release builds. Without it
-// (e.g. local development) the debug keystore keeps `flutter build apk` working.
+// Release signing: android/key.properties must contain storeFile,
+// storePassword, keyAlias and keyPassword for a release build. There is no
+// debug signing fallback, so a release APK can never be mistaken for a
+// production artifact signed by the debug key (SEC-002).
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+}
+val releaseBuildRequested = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+if (releaseBuildRequested && !keystorePropertiesFile.exists()) {
+    throw GradleException(
+        "Release signing is not configured. Create android/key.properties " +
+            "with storeFile, storePassword, keyAlias and keyPassword before " +
+            "building a release APK.",
+    )
 }
 
 android {
@@ -52,10 +64,8 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }

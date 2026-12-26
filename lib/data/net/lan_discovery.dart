@@ -200,17 +200,36 @@ class LanDiscovery {
 
       final String? id = data['id'] as String?;
       final String? key = data['k'] as String?;
-      final String? name = data['n'] as String?;
+      final String? rawName = data['n'] as String?;
       final int? tcpPort = (data['t'] as num?)?.toInt();
       if (id == null || id.isEmpty || id == selfId) return null;
+      // Device IDs are 128-bit base64url fingerprints; reject junk early so
+      // malformed beacons cannot grow the known-device list.
+      if (!RegExp(r'^[A-Za-z0-9_-]{8,64}$').hasMatch(id)) return null;
       if (key == null || key.isEmpty) return null;
       if (tcpPort == null || tcpPort <= 0 || tcpPort > 65535) return null;
+      List<int> keyBytes;
+      try {
+        keyBytes = base64Decode(key);
+      } on Object {
+        return null;
+      }
+      if (keyBytes.length != 32) return null;
+      String name = (rawName ?? '')
+          .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '')
+          .trim();
+      if (name.isEmpty) name = 'Amethyst device';
+      if (name.length > 80) name = name.substring(0, 80);
+      String os = ((data['o'] as String?) ?? '')
+          .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), '')
+          .trim();
+      if (os.length > 80) os = os.substring(0, 80);
 
       return DiscoveredPeer(
         id: id,
-        name: (name == null || name.isEmpty) ? 'Amethyst device' : name,
+        name: name,
         platform: AppPlatformInfo.fromStorageKey(data['p'] as String?),
-        osVersion: (data['o'] as String?) ?? '',
+        osVersion: os,
         address: address,
         port: tcpPort,
         publicKeyBase64: key,

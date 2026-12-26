@@ -11,18 +11,48 @@ import 'protocol.dart';
 /// before it reaches this channel, so nothing private travels in clear text.
 class PeerChannel {
   PeerChannel(this.socket, {required this.inbound}) {
-    _subscription = socket
-        .cast<List<int>>()
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(_onLine, onError: (Object _) => close(), onDone: close);
+    // Read bytes manually so the frame limit is enforced while the buffer is
+    // filling, before a hostile peer can make us allocate a huge line.
+    final List<int> buffer = <int>[];
+    _subscription = socket.cast<List<int>>().listen(
+      (List<int> chunk) {
+        if (_closed) return;
+        for (final int byte in chunk) {
+          if (byte == 0x0A) {
+            if (buffer.length > Wire.maxFrameBytes) {
+              unawaited(close());
+              return;
+            }
+            if (buffer.isNotEmpty) {
+              String line;
+              try {
+                line = utf8.decode(buffer);
+              } on Object {
+                unawaited(close());
+                return;
+              }
+              buffer.clear();
+              _onLine(line);
+            }
+            continue;
+          }
+          buffer.add(byte);
+          if (buffer.length > Wire.maxFrameBytes) {
+            unawaited(close());
+            return;
+          }
+        }
+      },
+      onError: (Object _) => close(),
+      onDone: close,
+    );
   }
 
   final Socket socket;
   final bool inbound;
 
   final StreamController<String> _lines = StreamController<String>();
-  late final StreamSubscription<String> _subscription;
+  late final StreamSubscription<List<int>> _subscription;
   bool _closed = false;
 
   Stream<String> get lines => _lines.stream;
@@ -44,7 +74,7 @@ class PeerChannel {
   void _onLine(String line) {
     if (line.isEmpty || _closed) return;
     if (line.length > Wire.maxFrameBytes) {
-      close();
+      unawaited(close());
       return;
     }
     _lines.add(line);

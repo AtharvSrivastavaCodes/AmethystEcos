@@ -9,6 +9,12 @@ import 'features/shell/presentation/app_shell.dart';
 import 'features/splash/presentation/splash_gate.dart';
 import 'state/ecosystem_controller.dart';
 
+/// Observes route changes so a table page is only "visible" while its route is
+/// on top. Dialogs and pushed pages cover it without making it invisible to
+/// the navigator (UI-001).
+final RouteObserver<ModalRoute<void>> amethystRouteObserver =
+    RouteObserver<ModalRoute<void>>();
+
 /// Root widget: owns the controller, the theme and the launch flow.
 class AmethystApp extends StatefulWidget {
   const AmethystApp({super.key, this.enableSplash = true, this.controller});
@@ -37,11 +43,9 @@ class _AmethystAppState extends State<AmethystApp> {
   }
 
   void _onLifecycle(AppLifecycleState state) {
-    // Discovery pauses only when the app is really hidden. On desktop,
-    // `inactive` just means another window has focus; the app is still visible.
-    final bool active =
-        state == AppLifecycleState.resumed ||
-        state == AppLifecycleState.inactive;
+    // Only a resumed app is focused. On desktop `inactive` means another
+    // window has focus, so messages must still notify and stay unread.
+    final bool active = state == AppLifecycleState.resumed;
     unawaited(_controller.setActive(active));
   }
 
@@ -60,6 +64,7 @@ class _AmethystAppState extends State<AmethystApp> {
         title: AppInfo.name,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.dark(),
+        navigatorObservers: [amethystRouteObserver],
         builder: (context, child) => ListenableBuilder(
           listenable: _controller,
           builder: (context, _) => AnnotatedRegion<SystemUiOverlayStyle>(

@@ -63,28 +63,125 @@ runtime state.
 - **Windows responsiveness:** file hashing runs off the UI isolate, async file
   I/O is used for downloads, and shutdown has a bounded wait.
 
-## Native notifications
+## Notifications and background execution
 
-Notifications are local only. No push service or cloud account is involved,
-so a notification can be produced only while the app process is running.
+Notifications are local only. No push service or cloud account is involved.
+The app process must be running to produce a notification. Background mode
+keeps that process and its local network engine alive; it does not create a
+cloud messaging path.
 
-Events that raise a notification when **Notifications** is enabled in Settings:
+### Notification pipeline
 
-- An incoming ecosystem invitation.
-- An accepted invitation (on the inviter's device).
-- A new message or a new shared file in an ecosystem that is not open.
-- A completed file download.
-- A failed file download or transfer.
+All events go through one notification engine (`lib/data/notifications/`):
 
-The same event feeds both the native system notification and the in-app
-Amethyst toast. Your own actions do not notify you. Identical events are
-collapsed for a few seconds to prevent duplicates.
+1. Event detection in the network, file and ecosystem handlers.
+2. Notification event creation with a unique key, category, title, body and
+   route.
+3. Central processing: category filter, deduplication, permission check and a
+   serialized delivery queue with bounded retries.
+4. In-app Amethyst toast plus the native system surface.
+5. Platform delivery through the Android NotificationManager, the Windows
+   tray balloon or the Linux freedesktop notification daemon.
+
+Application state is always updated before a notification is raised. A
+blocked, unavailable or failed notification never loses a message,
+invitation, file transfer or membership change. The user's own actions do not
+notify the user. Duplicate events are collapsed: unique event IDs are
+delivered once per process and presence events use a short cooldown so a
+temporary Wi-Fi drop does not spam the user.
+
+Events that raise a notification when **Notifications** is enabled in
+Settings:
+
+| Category | Events |
+| --- | --- |
+| Messages | New message or shared file in an Amethyst Table that is not the visible foreground content. Messages arriving while the app is hidden, after reconnect or during background sync. |
+| Ecosystem invitations | New invitation; invitation accepted (inviter); declined; cancelled; expired. |
+| Device activity | An ecosystem device connects, disconnects or becomes unavailable. Flapping is collapsed by a cooldown. |
+| File sharing | New shared file; transfer started; download complete and saved to Downloads; transfer failure. |
+| Ecosystem activity | Member joins, member leaves, removal from an ecosystem, ecosystem deleted by its creator. |
+
+Messages that arrive while the app is in the background are never marked as
+read and keep counting as unread until the table is actually open in the
+foreground.
+
+Each category can be turned off in **Settings → Notifications** without
+disabling the underlying functionality.
+
+### First-launch preference
+
+On first launch, after the device name step, onboarding asks **Keep Amethyst
+Ecos Connected** with two choices:
+
+- **Enable Background Mode** — desktop: start automatically at sign-in and
+  keep running after the window is closed. Android: keep the local network
+  connection active with a small ongoing notification.
+- **Not Now** — do not register automatic startup. A manually opened desktop
+  app still keeps running in the background after its window is closed.
+
+The choice is stored in local settings and is not asked again. Existing
+users get the same screen once after an upgrade. Both preferences can be
+changed later in **Settings → Background Mode** and **Settings →
+Notifications**.
+
+### Desktop background behaviour (Linux and Windows)
+
+- Closing the window hides it; the process, Flutter engine, discovery, TCP
+  listener, peer connections, file transfers and notification listeners stay
+  active.
+- A system tray icon provides **Open Amethyst Ecos**, the current connection
+  status and **Exit Amethyst Ecos**.
+- **Exit** flushes local state and terminates the process completely.
+- Automatic startup is separate from background execution:
+  - Linux: XDG autostart entry `~/.config/autostart/amethystecos.desktop`
+    that runs the app with `--background`.
+  - Windows: current-user Registry Run value `Amethyst Ecos` that runs the
+    app with `--background`.
+  - When automatic startup is off, no entry is created and the app is never
+    started at login or reboot. A manually launched app still keeps running
+    after its window is closed.
+
+How to launch, reopen and exit on desktop:
+
+- Launch: start **Amethyst Ecos** normally (menu, launcher or executable).
+- Reopen after closing the window: click the Amethyst Ecos tray icon, or use
+  the tray menu item **Open Amethyst Ecos**. On Windows, clicking the balloon
+  notification also reopens the window.
+- Exit completely: choose **Exit Amethyst Ecos** in the tray menu. Closing the
+  window with X only hides it.
+
+### Android background behaviour
+
+Android has no desktop tray. Instead:
+
+- Notifications use separate NotificationManager channels: Messages,
+  Ecosystem invitations, Device activity, File sharing and Ecosystem
+  activity, and a dedicated monochrome status-bar icon.
+- Enabling Background Mode starts an optional `connectedDevice` foreground
+  service with a low-importance ongoing notification. It keeps the process
+  eligible for local network work while other apps are used. The service
+  returns `START_NOT_STICKY`: Android does not restart it without the Flutter
+  engine, so its notification never claims to be receiving while no engine
+  exists.
+- Not enabling it does not prevent normal background processing while
+  Android allows it. Android may stop the app to save battery.
+- Android has no supported automatic startup at boot in this app.
+- A force-stop, or a strict battery manager, always stops background
+  processing. No local-only app can receive messages while its process is
+  force-stopped.
+
+### Platform notifications
 
 | Platform | Native surface | Click behaviour |
 | --- | --- | --- |
-| Android | NotificationManager channel `amethystecos_events`, POST_NOTIFICATIONS requested when notifications are enabled | Opens the relevant invitation, ecosystem or Amethyst Table |
-| Windows | Tray balloon through `Shell_NotifyIcon` in the runner | Focuses the app; route opening is not implemented on Windows |
-| Linux | Desktop notification daemon through `notify-send` | Opens the app; action buttons are not used |
+| Android | `NotificationManager` channels per category, `POST_NOTIFICATIONS` requested when notifications or background mode are enabled | Opens the relevant invitation, ecosystem, Amethyst Table or tab |
+| Windows | Tray icon and balloon through `Shell_NotifyIcon` in the runner | Clicking the tray icon or balloon reopens the window; a balloon click also forwards its route to Dart. Windows does not report Focus Assist/permission state, so Settings shows **Not verified** and still attempts delivery |
+| Linux | `org.freedesktop.Notifications` over the session D-Bus in the runner (calls run off the GTK main thread), with `notify-send` fallback when the native channel is missing | The `default` action opens the window and forwards the route to Dart |
+
+When the operating system blocks notifications, Settings shows **Blocked by
+system** and explains how to allow them; it never reports notifications as
+enabled. When no Linux notification daemon or system tray is available, the
+app keeps working and explains the limitation in Settings.
 
 ## Device removal
 
@@ -109,20 +206,26 @@ Each outgoing message stores its sender-side recipient snapshot and shows:
 | --- | --- | --- |
 | Sending / not delivered | No complete delivery acknowledgement yet | Small clock |
 | Delivered | Every intended recipient acknowledged delivery | Two grey ticks |
-| Seen (one-to-one) | The recipient viewed the message in the open table | One blue tick |
-| Seen (group, partial) | At least one recipient viewed it, not everyone | One blue tick |
-| Seen by everyone (group) | Every intended recipient viewed it | Two blue ticks |
+| Seen (partial) | At least one active intended recipient viewed the message in the open table | One blue tick |
+| Seen by everyone | Every active intended recipient viewed it (a one-to-one chat reaches this with its single recipient) | Two blue ticks |
 
 The sender is excluded from the recipient set. Recipients are snapshotted when
-the message is sent, so later membership changes do not rewrite historical
-receipts. A message is marked seen only when the table is actually open and
-visible on the receiving device; background sync alone never sends a read
-receipt. Delivery acks and read receipts are resent after a reconnect so an
-offline sender learns the current state. Unknown frames are ignored, so older
-builds keep working.
+the message is sent, and `seenAll` considers only the snapshot members who are
+still active in the ecosystem, so a removed member cannot block the state. A
+message is marked seen only when the table is actually open, topmost on the
+route stack and the app is focused; background sync alone never sends a read
+receipt. Delivery acks and read receipts are authenticated with the author's
+Ed25519 key, relayed through connected members when the author is not a direct
+neighbour, and applied from the repository even when the sender's table page
+is not loaded. Read marking and unread counts use the repository rather than
+the newest page. Delivery acks and read receipts are resent after a reconnect
+so an offline sender learns the current state. Unknown frames are ignored, so
+older builds keep working.
 
-Database schema version 2 adds `delivered_to`, `read_by` and `recipients` to
-the `messages` table and migrates version 1 databases in place.
+The messages table stores `delivered_to`, `read_by`, `recipients` and (schema
+version 3) `origin_sig`, the author signature carried with relayed message
+metadata. Version 1 and 2 databases are migrated in place with `ALTER TABLE`;
+no data is dropped.
 
 ## Core concepts
 
@@ -423,10 +526,15 @@ ecosystem. It is exchanged on connect, after sharing and after a download.
 - `fileReq` asks one member for a file from a byte offset (used for resume).
   The receiving member must be an accepted member of that one ecosystem.
 - `fileStart`, `fileReady`, `fileChunk`, `fileAck`, `fileEnd` stream the file.
-  Chunks are at most 48 KiB of raw bytes (base64 in one signed frame, below the
-  512 KiB frame limit). The sender sends one chunk at a time and waits for the
-  receiver's `fileAck`, so a slow receiver cannot be flooded and a drop is
-detected quickly.
+  Chunks are at most 192 KiB of raw bytes (base64 in one signed frame, below the
+  512 KiB frame limit). The sender keeps up to 4 chunks in flight and the
+  receiver acknowledges the window with a cumulative `fileAck`, so throughput
+  is no longer one round trip per chunk while a slow receiver still applies
+  backpressure. The final end step runs off the shared frame chain so chat
+  frames are not queued behind file finalisation. SHA-256 is updated
+  incrementally while importing and receiving, and a size+mtime-validated
+  `.meta` sidecar caches the digest so serving a file does not rehash it on
+  every request.
 - `fileCancel` stops a transfer and removes its temporary bytes; `fileError`
 reports a clear failure to the other side; `fileDone` confirms storage.
 - A disconnect keeps the verified partial bytes; pressing **Retry** asks the
@@ -520,7 +628,7 @@ It is never stored in the Git repository or source folders. The Chrome preview
 uses an in-memory implementation because browsers cannot open the SQLite FFI
 library; it does not persist across page reloads.
 
-Schema version 2 contains:
+Schema version 3 contains:
 
 - `settings` — local preferences as JSON values.
 - `ecosystems` — id, name, creator, creation time, revision.
@@ -529,8 +637,8 @@ Schema version 2 contains:
 - `messages` — message rows with indexes on `(ecosystem_id, created_at,
   message_id)` and `(ecosystem_id, sender_id, seq)`, plus delivery/read
   receipt columns `delivered_to`, `read_by` and `recipients` added in
-  schema version 2. Version 1 databases are upgraded in place with
-  `ALTER TABLE`; no data is dropped.
+  schema version 2, and `origin_sig` added in schema version 3. Older
+  databases are upgraded in place with `ALTER TABLE`; no data is dropped.
 - `sync_cursors` — last sequence seen per ecosystem and sender.
 - `known_devices` — previously seen devices for offline presence hints.
 - `meta` — migration metadata.
@@ -558,12 +666,25 @@ sharing** above.
 - Invitations require explicit acceptance; prior trust never grants membership
   in another ecosystem. An `inviteAccept` frame is honoured only when the
   receiving creator has a matching pending invitation for that device.
+- Relayed messages and receipts carry the author's Ed25519 signature over
+  canonical fields; the relay's `senderKey` must fingerprint to the claimed
+  device ID. A relay cannot forge a message or a receipt as another member.
+- Line readers enforce the frame byte limit while buffering, discovery beacons
+  are schema-validated, and known-device writes are throttled.
+- At-rest data is not encrypted by the app (SEC-003): the SQLite database
+  (message bodies, names, file metadata, invitations) and shared file bytes
+  rely on operating-system user-file permissions. The identity seed is kept in
+  OS secure storage (or the Linux AES-256-GCM fallback). Full-database
+  encryption is not implemented; use OS full-disk encryption when at-rest
+  confidentiality from other processes or an offline attacker is required.
 - Membership, invitation and message frames are authorized against local
   ecosystem membership at the controller/service layer, not only in the UI.
 - Message protocol version and per-sender sequence numbers are validated.
 - Input lengths are bounded by the frame size limit and message trimming.
-- Listeners bind to all IPv4 interfaces on an ephemeral TCP port only while the
-  app runs; discovery stops when the app is backgrounded.
+- Listeners bind to all IPv4 interfaces on the ephemeral TCP port while the
+  app process runs. On desktop the process keeps running after its window is
+  closed; on Android the optional foreground service keeps it eligible for
+  network work while the user enabled background mode.
 - File requests and chunks require membership of that one ecosystem. File paths
   use validated random IDs only (no traversal). Received files are checked
   against their expected size and SHA-256 before being kept, and file frames
@@ -583,7 +704,7 @@ sharing** above.
 | --- | --- |
 | Linux desktop (Fedora 45 XFCE) | Built, packaged as RPM and DEB, and launched as an ordinary user. Identity creation, keyring storage, encrypted fallback with no keyring, restart persistence and existing-identity protection were verified on Fedora. Other distributions use the same standard interfaces but were not run here. |
 | Windows desktop | Source, runner and native OLE file-drop channel are present. The release executable builds on Windows 11 with Visual Studio Build Tools 2022 (2026-12-23 pass). Real LAN runtime and a packaged ZIP were not exercised in this pass. |
-| Android | Release APK built with Android SDK 36, build-tools 36.0.0 and Flutter 3.50.3 (locally debug-signed when no release key is configured). Not installed on a physical phone in this environment. |
+| Android | Release APK requires `android/key.properties` and a release keystore; the build fails instead of falling back to the debug key. Not installed on a physical phone in this environment. |
 | Chrome/web | UI preview only. Socket and SQLite/secure-storage native paths are not usable as a full local-network app in a browser. |
 
 ### Platform notes
@@ -597,27 +718,52 @@ sharing** above.
   `ACTION_SEND_MULTIPLE` for `*/*`. With `launchMode="singleTask"`, a share
   while Amethyst Ecos is running goes to the existing activity through
   `onNewIntent` instead of opening a second instance; a cold start still
-  receives the file. The content URI is copied into app cache off the UI
-  thread, then the app shows the existing ecosystem-selection sheet and posts
+  receives the file. Both warm and cold-start content URIs are copied into
+  app cache on a worker thread, off the UI thread, then the app shows the existing ecosystem-selection sheet and posts
   the file in that table. Already-processed intents are consumed once.
 - The app does not use multicast sockets, so it does not declare
   `CHANGE_WIFI_MULTICAST_STATE` or acquire a `MulticastLock`.
-- Local network discovery uses broadcast sockets. Android's network security
-  configuration and manufacturer battery savers may restrict background
-  sockets. The app is designed for foreground use and stops discovery when
-  backgrounded.
-- There is no background service, foreground service or wake lock yet. Do not
-  expect incoming messages while Android has suspended the app.
-- Android 13+ asks for `POST_NOTIFICATIONS` when notifications are enabled.
-  If denied, in-app toasts still work and the app shows a notice.
+- Local network discovery uses broadcast sockets. The engine keeps running
+  while the process is alive, including while the activity is in the
+  background. Android can still suspend or stop the process for battery
+  reasons unless background mode is enabled.
+- Background mode starts an optional `connectedDevice` foreground service
+  (`BackgroundService`) with a low-importance ongoing notification. It is
+  started only when the user enables background mode and is stopped when the
+  user turns it off. There is no boot-time automatic startup.
+- A force-stop always stops the app and its service. After a force-stop, the
+  app receives events again only after the user opens it.
+- Notification channels are created per category. Android 13+ asks for
+  `POST_NOTIFICATIONS` when notifications are enabled and when background
+  mode is enabled. If denied, in-app toasts still work, native notifications
+  are skipped, and Settings shows **Blocked by system**.
 
 **Linux**
 
 - Downloads are saved in `~/Downloads` (XDG user directory) through
   `path_provider`.
-- Native notifications use `notify-send` when a desktop notification service is
-  available. The notification opens the app; action buttons and click routing
-  are not used on Linux.
+- Native notifications call `org.freedesktop.Notifications` over the session
+  D-Bus from a worker thread, not the GTK main loop, so a slow daemon does not
+  freeze the UI. The `default` action presents the window and forwards
+  the route to Dart. If no notification daemon is available, the show call
+  returns false and the app keeps working; `notify-send` is used only when the
+  native channel is missing.
+- Closing the window hides it to the system tray. The process, network engine
+  and listeners keep running. The tray menu offers **Open Amethyst Ecos**, the
+  current connection status and **Exit Amethyst Ecos**.
+- The tray uses `GtkStatusIcon` (XEmbed), which works with the Xfce status tray
+  plugin and other desktops that support legacy tray icons. If the desktop has
+  no tray support, the tray icon cannot be shown; the app still keeps running
+  in the background, and relaunching the executable shows the window again.
+- The GTK application uses a unique application ID (single instance). A second
+  launch forwards activation to the running process and presents its hidden
+  or minimised window instead of starting another database/network owner.
+- **Exit** calls Dart `onExitRequested` to flush pending saves. Dart answers
+  with `BackgroundService.quit()`, which quits at once; a 6-second native
+  fallback still ends a hung engine, longer than Dart's 3-second flush budget.
+- Enabling automatic startup writes `~/.config/autostart/amethystecos.desktop`
+  with `--background`. Disabling removes it. Automatic startup is independent
+  of the hide-on-close behaviour.
 - Secure storage uses the libsecret C API through the app's native channel.
   It works with any Freedesktop Secret Service provider (`org.freedesktop.secrets`),
   for example GNOME Keyring, `oo7-daemon`, or KWallet/KSecretService on KDE.
@@ -654,11 +800,24 @@ sharing** above.
   shutdown waits at most a few seconds for pending saves before closing the
   database.
 - Native notifications use a tray balloon through `Shell_NotifyIcon` in the
-  runner. Clicking it focuses the app; route-based navigation on click is not
-  implemented on Windows.
+  runner. The tray icon is present for the whole process lifetime; its menu
+  offers **Open Amethyst Ecos**, connection status and **Exit Amethyst Ecos**.
+  Clicking the icon, the balloon or the Open item reopens the hidden window;
+  a balloon click also forwards the notification route to Dart. Windows does
+  not expose Focus Assist or per-app permission to a plain Win32 process, so
+  `getStatus` reports unknown and Settings shows **Not verified**.
+- **Exit** asks Dart to flush state (`onExitRequested`); Dart answers through
+  `BackgroundService.quit()`, and a 6-second native fallback still ends a
+  hung engine.
+- Closing the window hides it to the tray. The process, engine and network
+  listeners keep running until **Exit Amethyst Ecos** is chosen from the tray.
+- Enabling automatic startup writes the current-user Registry value
+  `Amethyst Ecos` under `Software\Microsoft\Windows\CurrentVersion\Run`
+  with the `--background` argument. Disabling removes the value. The app
+  starts hidden in the tray when launched by automatic startup.
 - Native build requires Visual Studio with the Desktop C++ workload; it cannot
   be produced from Linux. The Windows runner changes in this update were not
-  compiled in the Linux environment used here.
+  compiled or run in the Linux environment used here; see TESTING_REPORT.md.
 
 ## Architecture overview
 
@@ -680,7 +839,9 @@ lib/
 │  │  ├─ file_open_service.dart  open files with the platform default app
 │  │  └─ incoming_share.dart    Android share-sheet bridge
 │  ├─ notifications/
-│  │  └─ notification_service.dart  native + route bridge for notifications
+│  │  ├─ notification_engine.dart   central pipeline: filtering, dedupe, retry
+│  │  ├─ background_service.dart    tray, autostart and exit platform bridge
+│  │  └─ notification_service.dart  native notification + route bridge
 │  ├─ identity/
 │  │  ├─ local_identity.dart    identity load/create, metadata, rename
 │  │  └─ secret_store.dart      platform secure store + test store
@@ -699,6 +860,7 @@ lib/
 ├─ state/
 │  └─ ecosystem_controller.dart single source of truth + EcosystemScope
 ├─ features/
+│  ├─ background/              first-launch background preference
 │  ├─ splash/                   splash art and gate
 │  ├─ shell/                    responsive navigation
 │  ├─ ecosystems/               list, create sheet, detail, Amethyst Table
@@ -794,7 +956,9 @@ flutter build web --release          # build/web
 
 ### Android release signing
 
-To sign a store build, create `android/key.properties` (git-ignored):
+Release builds require a real signing key. Create `android/key.properties`
+(git-ignored) and point it at a git-ignored keystore; `flutter build apk
+--release` and `tool/release.sh android` fail when it is missing:
 
 ```properties
 storeFile=/absolute/path/to/upload-keystore.jks
@@ -920,9 +1084,18 @@ The test suite covers:
   Shift+Enter inserts a newline, empty messages are rejected, and Android's
   send action refocuses the field.
 - Attachment card rendering in the Amethyst Table widget.
+- Notification engine: master switch, category filters, unique-event
+  deduplication, presence cooldown, OS permission denial and bounded delivery
+  retries.
+- Background preference: onboarding choice persists after a restart, existing
+  users are asked once, and notification settings and categories persist.
+- Loopback notification coverage: invitation, accepted-invitation, message and
+  background message notifications; sender is not notified of its own
+  message; a hidden/background app still notifies and keeps the message
+  unread; messages still arrive with notifications turned off.
 
 There is no physical two-device test in this repository environment; see
-Limitations.
+Limitations and TESTING_REPORT.md.
 
 ## Permissions
 
@@ -932,11 +1105,24 @@ transport; and `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` and
 `NEARBY_WIFI_DEVICES` to show the current Wi-Fi name. The location/nearby-Wi-Fi
 permission is a runtime permission asked only when the user presses **Allow**;
 the app works without it and simply hides the SSID. `POST_NOTIFICATIONS` is
-requested only when **Notifications** is turned on in Settings.
+requested when **Notifications** is turned on in Settings and when background
+mode is enabled. `FOREGROUND_SERVICE` and
+`FOREGROUND_SERVICE_CONNECTED_DEVICE` allow the optional connected-device
+background service; `CHANGE_NETWORK_STATE` and `CHANGE_WIFI_STATE` are normal
+privacy permissions required for a `connectedDevice` foreground service.
 `WRITE_EXTERNAL_STORAGE` is declared with `maxSdkVersion="28"` for the public
 Downloads folder on Android 9 and older; Android 10+ uses MediaStore without
 a storage permission. The activity uses `launchMode="singleTask"` and a
 FileProvider (`<applicationId>.fileprovider`) for opening stored files.
+
+**Desktop startup and notifications:** automatic startup is per-user and
+removable: `~/.config/autostart/amethystecos.desktop` on Linux and the
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Amethyst Ecos`
+on Windows. Linux notifications need a session D-Bus notification daemon;
+the desktop tray needs a system tray (for example the Xfce status tray
+plugin). Windows notifications depend on the system notification settings
+for the app. Turning both switches off removes the startup entry and stops
+capturing notifications; it does not change local ecosystem behaviour.
 
 **Firewall:** allow private-network inbound TCP for the app's listener
 (45232 when available) and UDP 45231 if automatic discovery is needed. On
@@ -965,6 +1151,14 @@ Verified in this environment (Fedora 45 XFCE and Windows 11, Flutter 3.50.3):
   here.
 - The Android release APK builds (local debug-signed unless a release key is
   provided). It was not installed on a physical phone in this environment.
+- Linux close-to-background was smoke-tested on the Fedora 45 XFCE session:
+  sending the window close request hid the window and the process stayed
+  alive with the network engine running.
+- Notification engine, background preference persistence, category settings
+  and loopback message/invitation notifications pass automated tests. Native
+  tray/notification interaction on Linux, Android runtime service behaviour
+  and the Windows runner were not interactively tested here; see
+  TESTING_REPORT.md for the exact verification per platform.
 
 Fully implemented in code and covered by automated tests:
 
@@ -992,8 +1186,8 @@ Fully implemented in code and covered by automated tests:
 - Message relay to other connected members.
 - Responsive desktop/mobile UI, keyboard focus, motion setting, network
   diagnostics and device rename UI.
-- Android release APK build (`flutter build apk --release`, debug-signed local
-  build) and web compile check.
+- Android release APK build (`flutter build apk --release`, signed with the
+  configured release key; no debug fallback) and web compile check.
 - Ecosystem-wide file sharing in Amethyst Table: streamed import with SHA-256,
   attachment messages, download progress, retry/resume, cancel, integrity
   verification, ecosystem isolation and member-to-member availability.
@@ -1025,8 +1219,20 @@ Implemented in code and covered by automated tests in this update:
   membership revocation.
 - Per-recipient delivery and read receipts with schema version 2 migration and
   reconnect resend.
-- Native notification bridge plus in-app Amethyst toast; Android channel and
-  permission flow; Windows tray channel source; Linux `notify-send` path.
+- Central notification engine with category filters, unique-event
+  deduplication, presence cooldowns, permission status and bounded delivery
+  retries; in-app Amethyst toast plus native Android channels, Windows tray
+  balloon and Linux `org.freedesktop.Notifications` D-Bus calls.
+- Notification coverage for messages, invitations (new/accepted/declined/
+  cancelled/expired), device presence, file shares/transfers, and ecosystem
+  membership changes.
+- First-launch background preference in onboarding (and one-time prompt for
+  existing users), persisted and editable in Settings.
+- Desktop hide-to-tray close interception, tray menu with Open/status/Exit,
+  and explicit full exit; Linux XDG and Windows Registry automatic startup
+  separate from manual background operation.
+- Android optional `connectedDevice` foreground service behind background mode,
+  with runtime permission status detection.
 - Continuous water-like Amethyst backdrop animation and right-edge chat
   scrollbar.
 
@@ -1034,10 +1240,11 @@ Not implemented or not verifiable in this environment:
 
 - mDNS/DNS-SD advertising or Android NSD discovery.
 - QR-code connection assistance.
-- Background execution/foreground service on Android; native notifications
-  require the app process to be running on all three platforms.
-- Notification click routing on Windows and Linux (Android routes work through
-  a PendingIntent).
+- Background execution after an Android force-stop or strict battery
+  restriction, and automatic startup on Android at boot. Native notifications
+  still require the app process to be running on all three platforms.
+- Notification route opening on Windows (Linux forwards the route through the
+  D-Bus default action; Android routes work through a PendingIntent).
 - Image previews, in-chat media playback and typing indicators.
 - A desktop file-picker button (desktop sharing uses drag-and-drop; Android
   uses the native share sheet).
@@ -1046,21 +1253,25 @@ Not implemented or not verifiable in this environment:
 
 ## Known limitations and remaining platform checks
 
-- **Build coverage:** in this update `flutter analyze`, the full test suite,
-  `flutter build linux --release`, `flutter build apk --release` and the Linux
-  RPM/DEB packaging were run on Fedora 45. The Windows runner gained the tray
-  notification channel and shutdown cleanup, but Windows was not built in this
-  Linux environment, so `flutter build windows --release` and Windows runtime
-  checks remain open. Physical Linux, Windows and Android LAN runtime checks
-  remain open.
+- **Build coverage:** in this update `dart format`, `flutter analyze`, the
+  full test suite, `flutter build linux --release`, `flutter build apk
+  --release` and the Linux RPM/DEB packaging were run on Fedora 45. The
+  Windows runner gained the tray icon, close-to-background handling, balloon
+  notifications and Registry autostart source, but Windows was not built in
+  this Linux environment, so `flutter build windows --release` and Windows
+  runtime checks remain open. Physical two-device LAN runtime checks and an
+  Android device run remain open. See TESTING_REPORT.md.
 - **Web is a preview:** browsers cannot bind UDP/TCP sockets or open the SQLite
   native asset used here, so the web build uses an in-memory store and cannot
   persist, discover or sync. Web is retained only as a UI preview.
 - **Discovery scope:** IPv4 broadcast on one LAN. Routers with client isolation,
   broadcast filtering or separate subnets/VLANs will not discover each other.
   There is no mDNS, relay or internet fallback.
-- **Android backgrounding:** discovery pauses when hidden; sockets may be
-  suspended by the OS. Reliable use is foreground only.
+- **Android backgrounding:** the network engine keeps running while the
+  process is alive, but Android can suspend or stop background apps to save
+  battery. Background mode starts an optional connected-device foreground
+  service with an ongoing notification; a force-stop always stops it. Android
+  has no boot-time automatic startup in this app.
 - **Offline delivery:** no always-online relay. A disconnected member gets
   missed messages after reconnecting to a member that retained them.
 - **Wi-Fi name is diagnostic only:** the SSID is read from the OS, shown
@@ -1097,9 +1308,11 @@ Not implemented or not verifiable in this environment:
   Downloads folder. Legacy app-folder downloads are left untouched and can
   still be opened through the local shared copy.
 - **Notifications:** local only. They require the app process to be running;
-  there is no push service, background service or wake lock. Linux requires a
-  notification daemon and `notify-send`; Windows uses a tray balloon; Android
-  requires `POST_NOTIFICATIONS` on Android 13+.
+  there is no push service or cloud messaging. Linux needs a
+  `org.freedesktop.Notifications` daemon and a system tray for the tray icon;
+  Windows uses a tray balloon; Android requires `POST_NOTIFICATIONS` on
+  Android 13+ and per-category channels. If the OS blocks notifications, the
+  app and in-app banners keep working and Settings shows the block.
 - **Desktop drag-and-drop:** implemented through native channels on Windows
   (`IDropTarget`) and Linux (GTK `text/uri-list`). The Windows build is compiled
   here; neither native drop path was exercised with a real file-manager drag
@@ -1197,11 +1410,15 @@ Windows: extract `AmethystEcos-1.0.0-win-x64.zip` and run
 - [ ] Native subnet masks and adapter-type details
 - [x] Persist last selected ecosystem (local read positions still in memory)
 - [ ] Persist per-ecosystem read positions
-- [ ] Foreground/background delivery strategy for Android
+- [x] Foreground/background execution strategy for Android (optional foreground service)
 - [x] File sharing inside an ecosystem (Android share sheet, Windows/Linux drag-and-drop)
 - [x] Android release APK build
 - [x] Standard system Downloads folder on Android, Windows and Linux
 - [x] Native notifications on Android, Windows and Linux (local, app running)
+- [x] Central notification engine with categories, deduplication and permission status
+- [x] First-launch background preference and Settings controls
+- [x] Desktop hide-to-tray, tray menu and explicit Exit
+- [x] XDG/Registry automatic startup separate from manual background operation
 - [x] Product tagline across splash, onboarding, About and empty states
 - [x] Open shared files directly from Amethyst Table
 - [x] Device removal with persisted trust revocation

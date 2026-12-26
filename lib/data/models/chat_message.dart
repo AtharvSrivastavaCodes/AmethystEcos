@@ -45,6 +45,7 @@ class ChatMessage {
     this.recipients = const [],
     this.deliveredTo = const {},
     this.readBy = const {},
+    this.originSig = '',
   });
 
   final String id;
@@ -78,6 +79,10 @@ class ChatMessage {
   /// device this holds the local device ID once the table was opened.
   final Set<String> readBy;
 
+  /// Ed25519 signature by [senderId] over the canonical message fields.
+  /// Lets any member verify a message that was relayed through another peer.
+  final String originSig;
+
   bool get isFile => kind == MessageKind.file && attachment != null;
 
   ChatMessage copyWith({
@@ -86,6 +91,7 @@ class ChatMessage {
     List<String>? recipients,
     Set<String>? deliveredTo,
     Set<String>? readBy,
+    String? originSig,
   }) {
     return ChatMessage(
       id: id,
@@ -103,6 +109,7 @@ class ChatMessage {
       recipients: recipients ?? this.recipients,
       deliveredTo: deliveredTo ?? this.deliveredTo,
       readBy: readBy ?? this.readBy,
+      originSig: originSig ?? this.originSig,
     );
   }
 
@@ -121,6 +128,7 @@ class ChatMessage {
     if (recipients.isNotEmpty) 'recipients': recipients,
     if (deliveredTo.isNotEmpty) 'deliveredTo': deliveredTo.toList(),
     if (readBy.isNotEmpty) 'readBy': readBy.toList(),
+    if (originSig.isNotEmpty) 'originSig': originSig,
   };
 
   factory ChatMessage.fromJson(
@@ -171,6 +179,7 @@ class ChatMessage {
       recipients: stringList(json['recipients']),
       deliveredTo: stringList(json['deliveredTo']).toSet(),
       readBy: stringList(json['readBy']).toSet(),
+      originSig: (json['originSig'] as String?) ?? '',
     );
   }
 }

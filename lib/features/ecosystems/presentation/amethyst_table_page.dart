@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app.dart';
 import '../../../core/formatting.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../data/files/file_open_service.dart';
@@ -38,11 +39,12 @@ class AmethystTablePage extends StatefulWidget {
   State<AmethystTablePage> createState() => _AmethystTablePageState();
 }
 
-class _AmethystTablePageState extends State<AmethystTablePage> {
+class _AmethystTablePageState extends State<AmethystTablePage> with RouteAware {
   final ScrollController _scroll = ScrollController();
   final TextEditingController _composer = TextEditingController();
   final FocusNode _inputFocus = FocusNode();
   EcosystemController? _controller;
+  ModalRoute<void>? _route;
   bool _opened = false;
   bool _loadingOlder = false;
   bool _dragging = false;
@@ -52,15 +54,48 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _controller = EcosystemScope.of(context);
+    final ModalRoute<void>? route = ModalRoute.of(context);
+    if (route != null && !identical(route, _route)) {
+      if (_route != null) amethystRouteObserver.unsubscribe(this);
+      _route = route;
+      amethystRouteObserver.subscribe(this, route);
+    }
     if (_opened) return;
     _opened = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final EcosystemController? controller = _controller;
       if (controller == null) return;
-      controller.setTableVisible(widget.ecosystemId, true);
+      _syncVisibility(true);
       await controller.openTable(widget.ecosystemId);
       if (mounted) _jumpToBottom();
     });
+  }
+
+  /// A table is visible only while its own route is current. A dialog or a
+  /// pushed page on top keeps messages unread and notifications enabled.
+  void _syncVisibility(bool visible) {
+    final bool current = _route?.isCurrent ?? true;
+    _controller?.setTableVisible(widget.ecosystemId, visible && current);
+  }
+
+  @override
+  void didPush() {
+    _syncVisibility(true);
+  }
+
+  @override
+  void didPushNext() {
+    _syncVisibility(false);
+  }
+
+  @override
+  void didPopNext() {
+    _syncVisibility(true);
+  }
+
+  @override
+  void didPop() {
+    _syncVisibility(false);
   }
 
   @override
@@ -71,6 +106,7 @@ class _AmethystTablePageState extends State<AmethystTablePage> {
 
   @override
   void dispose() {
+    amethystRouteObserver.unsubscribe(this);
     _controller?.setTableVisible(widget.ecosystemId, false);
     _scroll.dispose();
     _composer.dispose();

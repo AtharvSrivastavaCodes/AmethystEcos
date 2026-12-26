@@ -500,6 +500,50 @@ void main() {
       },
     );
 
+    test(
+      'a 10 MiB file transfers byte-for-byte with the pipelined protocol',
+      () async {
+        final String ecosystemId = await createAndJoin(a, [b]);
+        final Uint8List bytes = testBytes(10 * 1024 * 1024 + 123);
+        final Directory sourceDir = await Directory.systemTemp.createTemp(
+          'amethyst_source',
+        );
+        addTearDown(() => deleteDirectory(sourceDir));
+        final File source = File('${sourceDir.path}/large.bin');
+        await source.writeAsBytes(bytes);
+        final Stopwatch watch = Stopwatch()..start();
+        expect(await a.shareFile(ecosystemId, source.path), isTrue);
+        await waitFor(
+          () => b
+              .messagesFor(ecosystemId)
+              .any((ChatMessage m) => m.kind == MessageKind.file),
+          reason: 'large attachment metadata to reach B',
+        );
+        final FileAttachment attachment = b
+            .messagesFor(ecosystemId)
+            .singleWhere((ChatMessage m) => m.kind == MessageKind.file)
+            .attachment!;
+        expect(attachment.size, bytes.length);
+        expect(await b.downloadFile(ecosystemId, attachment.fileId), isTrue);
+        await waitFor(
+          () =>
+              b.downloadState(ecosystemId, attachment.fileId)?.phase ==
+              DownloadPhase.completed,
+          reason: 'large download to finish',
+          timeout: const Duration(seconds: 60),
+        );
+        watch.stop();
+        final File local = b.localFile(ecosystemId, attachment.fileId)!;
+        final Uint8List received = await local.readAsBytes();
+        expect(received.length, bytes.length);
+        expect(received, bytes);
+        expect(attachment.sha256.length, 64);
+        // Print timing so a benchmark run can record the observed throughput.
+        // ignore: avoid_print
+        print('10 MiB transfer completed in ${watch.elapsedMilliseconds} ms');
+      },
+    );
+
     test('a non-member cannot request ecosystem files', () async {
       final String ecosystemId = await createAndJoin(a, const []);
       final Directory sourceDir = await Directory.systemTemp.createTemp(

@@ -12,6 +12,8 @@ add_executable(${BINARY_NAME}
   "secure_store_channel.cc"
   "network_info_channel.cc"
   "file_drop_channel.cc"
+  "notifications_channel_linux.cc"
+  "background_channel.cc"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
 )
 

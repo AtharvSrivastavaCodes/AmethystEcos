@@ -7,8 +7,9 @@
 #include "network_info_channel.h"
 #include "notifications_channel.h"
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool start_hidden)
+    : project_(project), start_hidden_(start_hidden) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -38,7 +39,9 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!start_hidden_) {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -85,8 +88,49 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_CLOSE:
+      // Closing the window hides it to the tray instead of exiting. The
+      // process, engine and network listeners keep running. Only the tray
+      // Exit action sets exiting_ and lets the window be destroyed.
+      if (!exiting_) {
+        ::ShowWindow(hwnd, SW_HIDE);
+        return 0;
+      }
+      break;
+    case kTrayCallbackMessage:
+      return HandleNotificationTrayMessage(notification_tray_, wparam,
+                                           lparam);
+    case kOpenWindowMessage:
+      ::ShowWindow(hwnd, SW_SHOWNORMAL);
+      ::SetForegroundWindow(hwnd);
+      return 0;
+    case kExitRequestedMessage: {
+      // Ask Dart to flush state before the process exits. Dart answers by
+      // calling BackgroundService.quit(), which posts kExitNowMessage.
+      if (!exit_requested_) {
+        exit_requested_ = true;
+        RequestNotificationTrayExit(notification_tray_);
+        ::SetTimer(hwnd, kExitFallbackTimerId, 6000, nullptr);
+      }
+      return 0;
+    }
+    case kExitNowMessage:
+    case WM_TIMER:
+      if (message == kExitNowMessage || wparam == kExitFallbackTimerId) {
+        ::KillTimer(hwnd, kExitFallbackTimerId);
+        exiting_ = true;
+        if (notification_tray_ != nullptr) {
+          UnregisterNotificationsChannel(notification_tray_);
+          notification_tray_ = nullptr;
+        }
+        ::DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

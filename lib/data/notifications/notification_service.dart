@@ -6,7 +6,24 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
 /// Where a notification click should take the user.
-enum NotificationTarget { invitations, table, ecosystem, downloads, devices }
+enum NotificationTarget {
+  invitations,
+  table,
+  ecosystem,
+  ecosystems,
+  downloads,
+  devices,
+}
+
+/// The kind of ecosystem activity that produced a notification.
+///
+/// Each category can be turned on or off in Settings without disabling the
+/// underlying feature. The category also selects the Android notification
+/// channel and the Linux notification hint.
+enum NotificationCategory { messages, invitations, devices, files, ecosystem }
+
+/// Whether the operating system currently lets the app show notifications.
+enum NotificationPermission { granted, denied, unavailable, unknown }
 
 /// One notification raised by the app.
 ///
@@ -18,17 +35,28 @@ class AppNotification {
     required this.title,
     required this.body,
     required this.target,
+    this.category = NotificationCategory.ecosystem,
     this.ecosystemId,
     this.devices = const [],
+    this.unique = true,
+    this.cooldown = const Duration(seconds: 10),
   });
 
-  /// Deduplication key. The same key is not shown twice in a short window.
+  /// Deduplication key. Unique events (messages, invitations, files) use an ID
+  /// that never repeats; presence events use a per-peer key with a cooldown.
   final String key;
   final String title;
   final String body;
   final NotificationTarget target;
+  final NotificationCategory category;
   final String? ecosystemId;
   final List<String> devices;
+
+  /// When true the same key is never shown twice in this process.
+  final bool unique;
+
+  /// Used when [unique] is false: identical keys inside this window collapse.
+  final Duration cooldown;
 
   Map<String, Object?> toRoute() => {
     'target': target.name,
@@ -61,10 +89,11 @@ class AppNotification {
 
 /// Bridge to the native notification surfaces.
 ///
-/// - Android: NotificationManager channel with a PendingIntent that opens the
+/// - Android: NotificationManager channels with a PendingIntent that opens the
 ///   right screen. Android 13+ asks for POST_NOTIFICATIONS.
-/// - Windows: native tray notification through the runner channel.
-/// - Linux: the desktop notification service through `notify-send`.
+/// - Windows: native tray icon and balloon through the runner channel.
+/// - Linux: the desktop notification daemon (`org.freedesktop.Notifications`)
+///   through the native runner, with `notify-send` as a fallback.
 ///
 /// No cloud service is used. Notifications can only be generated while the
 /// app process is running; see the README for this limitation.
@@ -73,17 +102,25 @@ class NotificationService {
     'io.amethystecos/notifications',
   );
 
+  static void Function(Map<String, Object?>)? _onRoute;
   static bool _handlerInstalled = false;
-  static int _nextId = 1;
+  // Timestamp-based start avoids replacing notifications that survived a
+  // process restart from the previous run.
+  static int _nextId = (DateTime.now().millisecondsSinceEpoch % 1000000) * 1000;
+  static const Duration _callTimeout = Duration(seconds: 3);
 
-  /// Installs the callback for notification clicks that arrive while running.
+  /// Installs or updates the callback for notification clicks. The callback is
+  /// replaced, never stacked, so repeated controller starts cannot duplicate
+  /// or drop click events.
   static void listen(void Function(Map<String, Object?>) onRoute) {
+    _onRoute = onRoute;
     if (_handlerInstalled) return;
     try {
       channel.setMethodCallHandler((MethodCall call) async {
         if (call.method != 'onNotificationRoute') return null;
         final Map<String, Object?>? route = _parseRoute(call.arguments);
-        if (route != null) onRoute(route);
+        final void Function(Map<String, Object?>)? handler = _onRoute;
+        if (route != null && handler != null) handler(route);
         return null;
       });
       _handlerInstalled = true;
@@ -97,10 +134,6 @@ class NotificationService {
     try {
       final Object? raw = await channel.invokeMethod<Object?>('consumeRoute');
       return _parseRoute(raw);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
     } on Object {
       return null;
     }
@@ -135,72 +168,121 @@ class NotificationService {
   /// Linux depends on the desktop notification daemon.
   static Future<bool> requestPermission() async {
     if (kIsWeb) return false;
-    if (Platform.isAndroid) {
-      try {
-        final bool? granted = await channel.invokeMethod<bool>(
-          'requestPermission',
-        );
+    try {
+      if (Platform.isAndroid) {
+        final bool? granted = await channel
+            .invokeMethod<bool>('requestPermission')
+            .timeout(_callTimeout);
         return granted ?? false;
-      } on MissingPluginException {
-        return false;
-      } on PlatformException {
-        return false;
-      } on Object {
-        return false;
       }
+      if (Platform.isLinux) {
+        final Object? status = await channel
+            .invokeMethod<Object?>('requestPermission')
+            .timeout(_callTimeout);
+        return _parseGranted(status) ?? false;
+      }
+      // Windows cannot confirm Focus Assist or system settings from here;
+      // attempt delivery instead of claiming permission was verified.
+      return true;
+    } on Object {
+      return false;
     }
-    return true;
+  }
+
+  /// Reports the current operating-system permission without prompting.
+  static Future<NotificationPermission> permissionStatus() async {
+    if (kIsWeb) return NotificationPermission.unavailable;
+    try {
+      final Object? status = await channel
+          .invokeMethod<Object?>('getStatus')
+          .timeout(_callTimeout);
+      final bool? granted = _parseGranted(status);
+      if (granted == null) return NotificationPermission.unknown;
+      return granted
+          ? NotificationPermission.granted
+          : NotificationPermission.denied;
+    } on MissingPluginException {
+      return NotificationPermission.unavailable;
+    } on Object {
+      return NotificationPermission.unavailable;
+    }
+  }
+
+  static bool? _parseGranted(Object? status) {
+    if (status is bool) return status;
+    if (status is Map) {
+      final Object? granted = status['granted'];
+      if (granted is bool) return granted;
+    }
+    return null;
   }
 
   /// Shows one native notification. Returns false when the platform surface
   /// is not available so the caller can rely on the in-app toast only.
   static Future<bool> show(AppNotification notification) async {
     if (kIsWeb) return false;
-    if (Platform.isAndroid) {
-      try {
-        final bool? shown = await channel.invokeMethod<bool>('show', {
-          'id': _nextId++,
-          'title': notification.title,
-          'body': notification.body,
-          'route': jsonEncode(notification.toRoute()),
-        });
+    final String route = jsonEncode(notification.toRoute());
+    final String category = notification.category.name;
+    try {
+      if (Platform.isAndroid) {
+        final bool? shown = await channel
+            .invokeMethod<bool>('show', {
+              'id': _nextId++,
+              'title': notification.title,
+              'body': notification.body,
+              'route': route,
+              'category': category,
+            })
+            .timeout(_callTimeout);
         return shown ?? false;
-      } on MissingPluginException {
-        return false;
-      } on PlatformException {
-        return false;
-      } on Object {
-        return false;
       }
-    }
-    if (Platform.isWindows) {
-      try {
-        final bool? shown = await channel.invokeMethod<bool>('show', {
-          'title': notification.title,
-          'body': notification.body,
-        });
+      if (Platform.isWindows) {
+        final bool? shown = await channel
+            .invokeMethod<bool>('show', {
+              'title': notification.title,
+              'body': notification.body,
+              'route': route,
+              'category': category,
+            })
+            .timeout(_callTimeout);
         return shown ?? false;
-      } on MissingPluginException {
-        return false;
-      } on PlatformException {
-        return false;
-      } on Object {
+      }
+      if (Platform.isLinux) {
+        try {
+          final bool? shown = await channel
+              .invokeMethod<bool>('show', {
+                'title': notification.title,
+                'body': notification.body,
+                'route': route,
+                'category': category,
+              })
+              .timeout(_callTimeout);
+          if (shown != null) return shown;
+        } on MissingPluginException {
+          // Runner without the native notification channel: use notify-send.
+          return await _showWithNotifySend(notification);
+        }
         return false;
       }
-    }
-    if (Platform.isLinux) {
-      try {
-        final ProcessResult result = await Process.run('notify-send', [
-          '-a',
-          'Amethyst Ecos',
-          notification.title,
-          notification.body,
-        ]).timeout(const Duration(seconds: 3));
-        return result.exitCode == 0;
-      } on Object {
-        return false;
-      }
+    } on Object {
+      return false;
     }
     return false;
+  }
+
+  static Future<bool> _showWithNotifySend(AppNotification notification) async {
+    try {
+      final ProcessResult result = await Process.run('notify-send', [
+        '-a',
+        'Amethyst Ecos',
+        '-i',
+        'amethystecos',
+        notification.title,
+        notification.body,
+      ]).timeout(const Duration(seconds: 3));
+      return result.exitCode == 0;
+    } on Object {
+      return false;
+    }
   }
 }

@@ -2,7 +2,11 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include <cstring>
+
+#include "background_channel.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "notifications_channel_linux.h"
 
 void amethyst_secure_store_register(FlBinaryMessenger* messenger);
 void amethyst_network_info_register(FlBinaryMessenger* messenger);
@@ -11,21 +15,42 @@ void amethyst_file_drop_register(FlView* view);
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  gboolean start_hidden;
+  GtkWindow* window;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+static gboolean hide_window_idle(gpointer data) {
+  gtk_widget_hide(GTK_WIDGET(data));
+  return G_SOURCE_REMOVE;
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
-  gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+  GtkWidget* toplevel = gtk_widget_get_toplevel(GTK_WIDGET(view));
+  gtk_widget_show(toplevel);
+  if (self->start_hidden) {
+    // Automatic startup keeps the engine running with the window hidden.
+    g_idle_add(hide_window_idle, toplevel);
+  }
 }
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
+  // Single instance: a second launch (for example from the desktop entry
+  // while the window is hidden in the tray) presents the existing window.
+  if (self->window != nullptr) {
+    gtk_widget_show(GTK_WIDGET(self->window));
+    gtk_window_deiconify(self->window);
+    gtk_window_present(self->window);
+    return;
+  }
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->window = window;
   gtk_window_set_default_size(window, 1280, 800);
 
   // Keep enough room for the side rail and a readable page on small screens.
@@ -70,6 +95,10 @@ static void my_application_activate(GApplication* application) {
   amethyst_network_info_register(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)));
   amethyst_file_drop_register(view);
+  FlBinaryMessenger* messenger = fl_engine_get_binary_messenger(
+      fl_view_get_engine(view));
+  amethyst_notifications_register(messenger, window);
+  amethyst_background_register(messenger, window);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -81,6 +110,11 @@ static gboolean my_application_local_command_line(GApplication* application,
   MyApplication* self = MY_APPLICATION(application);
   // Strip out the first argument as it is the binary name.
   self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
+  self->start_hidden = FALSE;
+  for (gchar** arg = *arguments + 1; arg != nullptr && *arg != nullptr;
+       ++arg) {
+    if (strcmp(*arg, "--background") == 0) self->start_hidden = TRUE;
+  }
 
   g_autoptr(GError) error = nullptr;
   if (!g_application_register(application, nullptr, &error)) {
@@ -129,7 +163,10 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
 }
 
-static void my_application_init(MyApplication* self) {}
+static void my_application_init(MyApplication* self) {
+  self->start_hidden = FALSE;
+  self->window = nullptr;
+}
 
 MyApplication* my_application_new() {
   // Set the program name to the application ID, which helps various systems
@@ -138,7 +175,11 @@ MyApplication* my_application_new() {
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
 
+  // A unique GApplication ID gives single-instance behavior: launching again
+  // forwards activation to the running process so it shows its hidden
+  // window instead of opening a second database/socket owner (PLAT-003).
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+                                     static_cast<GApplicationFlags>(0),
+                                     nullptr));
 }

@@ -51,7 +51,7 @@ class _SqliteAppRepository implements AppRepository {
   final Directory directory;
   final Database _db;
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   @override
   File get identityFile => File('${directory.path}/identity.json');
@@ -87,6 +87,9 @@ class _SqliteAppRepository implements AppRepository {
     if (current < 2) {
       _migrateToV2();
     }
+    if (current < 3) {
+      _migrateToV3();
+    }
     if (current < 1) {
       // Import in its own transactions, then record the version. If the
       // import fails, the next start retries it without dropping data.
@@ -114,6 +117,25 @@ class _SqliteAppRepository implements AppRepository {
       }
       if (!columns.contains('recipients')) {
         _db.execute('ALTER TABLE messages ADD COLUMN recipients TEXT');
+      }
+      _db.execute('COMMIT');
+    } on Object {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  /// Schema version 3 adds the author signature used to authenticate
+  /// messages relayed through other ecosystem members.
+  void _migrateToV3() {
+    final Set<String> columns = {
+      for (final Row row in _db.select('PRAGMA table_info(messages)'))
+        row['name'] as String,
+    };
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      if (!columns.contains('origin_sig')) {
+        _db.execute('ALTER TABLE messages ADD COLUMN origin_sig TEXT');
       }
       _db.execute('COMMIT');
     } on Object {
@@ -537,8 +559,8 @@ class _SqliteAppRepository implements AppRepository {
       'INSERT OR IGNORE INTO messages '
       '(message_id, ecosystem_id, sender_id, sender_name, seq, kind, body, '
       'created_at, protocol_version, status, delivered_to, read_by, '
-      'recipients) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'recipients, origin_sig) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         message.id,
         message.ecosystemId,
@@ -557,6 +579,7 @@ class _SqliteAppRepository implements AppRepository {
         jsonEncode(message.deliveredTo.toList()),
         jsonEncode(message.readBy.toList()),
         jsonEncode(message.recipients),
+        message.originSig,
       ],
     );
   }
@@ -569,6 +592,48 @@ class _SqliteAppRepository implements AppRepository {
       [ecosystemId, messageId],
     );
     return rows.isNotEmpty;
+  }
+
+  @override
+  Future<ChatMessage?> loadMessage(
+    String ecosystemId,
+    String messageId, {
+    required String mineDeviceId,
+  }) async {
+    final ResultSet rows = _db.select(
+      'SELECT * FROM messages WHERE ecosystem_id = ? AND message_id = ? '
+      'LIMIT 1',
+      [ecosystemId, messageId],
+    );
+    if (rows.isEmpty) return null;
+    return _messageFromRow(rows.single, mineDeviceId);
+  }
+
+  @override
+  Future<List<ChatMessage>> loadUnreadIncoming(
+    String ecosystemId,
+    String localDeviceId,
+  ) async {
+    final List<ChatMessage> unread = [];
+    for (final Row row in _db.select(
+      'SELECT * FROM messages WHERE ecosystem_id = ? AND sender_id != ? '
+      'ORDER BY created_at ASC, message_id ASC',
+      [ecosystemId, localDeviceId],
+    )) {
+      final List<String> readBy = _stringList(row['read_by']);
+      if (readBy.contains(localDeviceId)) continue;
+      unread.add(_messageFromRow(row, localDeviceId));
+    }
+    return unread;
+  }
+
+  @override
+  Future<int> unreadCount(String ecosystemId, String localDeviceId) async {
+    final List<ChatMessage> unread = await loadUnreadIncoming(
+      ecosystemId,
+      localDeviceId,
+    );
+    return unread.length;
   }
 
   @override
@@ -626,6 +691,15 @@ class _SqliteAppRepository implements AppRepository {
       );
     }
     return receipts;
+  }
+
+  static String _rowString(Row row, String column) {
+    try {
+      final Object? value = row[column];
+      return value is String ? value : '';
+    } on Object {
+      return '';
+    }
   }
 
   static List<String> _stringList(Object? raw) {
@@ -751,6 +825,28 @@ class _SqliteAppRepository implements AppRepository {
   }
 
   @override
+  Future<void> removeEcosystemAtomically(String ecosystemId) async {
+    _db.execute('BEGIN IMMEDIATE');
+    try {
+      _db.execute('DELETE FROM messages WHERE ecosystem_id = ?', [ecosystemId]);
+      _db.execute('DELETE FROM sync_cursors WHERE ecosystem_id = ?', [
+        ecosystemId,
+      ]);
+      _db.execute('DELETE FROM invitations WHERE ecosystem_id = ?', [
+        ecosystemId,
+      ]);
+      _db.execute('DELETE FROM ecosystem_members WHERE ecosystem_id = ?', [
+        ecosystemId,
+      ]);
+      _db.execute('DELETE FROM ecosystems WHERE id = ?', [ecosystemId]);
+      _db.execute('COMMIT');
+    } on Object {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  @override
   Future<Map<String, int>> loadSyncCursors(String ecosystemId) async {
     final Map<String, int> cursors = {};
     for (final Row row in _db.select(
@@ -809,6 +905,7 @@ class _SqliteAppRepository implements AppRepository {
       recipients: _stringList(row['recipients']),
       deliveredTo: _stringList(row['delivered_to']).toSet(),
       readBy: _stringList(row['read_by']).toSet(),
+      originSig: _rowString(row, 'origin_sig'),
     );
   }
 

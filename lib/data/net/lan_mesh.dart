@@ -64,6 +64,8 @@ class _PeerSession {
   final PeerChannel channel;
   final EcosystemDevice device;
   final SessionCipher cipher;
+  DateTime lastActivity = DateTime.now();
+  DateTime lastPingAt = DateTime.fromMillisecondsSinceEpoch(0);
 }
 
 /// UDP discovery plus authenticated TCP connections to the devices on the
@@ -84,6 +86,8 @@ class LanMesh {
     this.discoveryInterval = const Duration(
       seconds: Wire.discoveryIntervalSeconds,
     ),
+    this.heartbeatInterval = const Duration(seconds: 5),
+    this.idleTimeout = const Duration(seconds: 25),
   });
 
   LocalIdentity identity;
@@ -92,6 +96,12 @@ class LanMesh {
   final InternetAddress? bindAddress;
   final bool discoveryEnabled;
   final Duration discoveryInterval;
+
+  /// How often a quiet session is probed with an authenticated ping, and how
+  /// long a session may receive nothing before it is treated as dead. This
+  /// detects half-open TCP connections after a Wi-Fi drop or sleep.
+  final Duration heartbeatInterval;
+  final Duration idleTimeout;
 
   final StreamController<MeshEvent> _events =
       StreamController<MeshEvent>.broadcast();
@@ -128,6 +138,7 @@ class LanMesh {
   ServerSocket? _server;
   LanDiscovery? _discovery;
   Timer? _presenceTimer;
+  Timer? _heartbeatTimer;
   Timer? _scanTimer;
   bool _running = false;
   bool _scanning = false;
@@ -189,6 +200,10 @@ class LanMesh {
     _presenceTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) => _expirePeers(),
+    );
+    _heartbeatTimer = Timer.periodic(
+      heartbeatInterval,
+      (_) => _checkSessions(),
     );
     scan();
   }
@@ -551,6 +566,19 @@ class LanMesh {
         return;
       }
 
+      final _PeerSession? active = _sessions[peerId];
+      if (active != null && identical(active.channel, channel)) {
+        active.lastActivity = DateTime.now();
+      }
+      // Ping and pong are handled at the transport layer so file or chat work
+      // on the controller never delays liveness checks.
+      if (verified.type == 'ping') {
+        unawaited(send(peerId!, 'pong', {'t': verified.integer('t')}));
+        return;
+      }
+      if (verified.type == 'pong') {
+        return;
+      }
       _events.add(MeshFrame(peerId!, verified));
     }
 
@@ -655,6 +683,32 @@ class LanMesh {
     _events.add(MeshPeerDisconnected(deviceId));
   }
 
+  void _checkSessions() {
+    final DateTime now = DateTime.now();
+    final List<String> dead = [];
+    for (final MapEntry<String, _PeerSession> entry in _sessions.entries) {
+      final _PeerSession session = entry.value;
+      if (session.channel.isClosed) {
+        dead.add(entry.key);
+        continue;
+      }
+      if (now.difference(session.lastActivity) > idleTimeout) {
+        _log('session timed out: ${session.device.name}');
+        dead.add(entry.key);
+        continue;
+      }
+      if (now.difference(session.lastPingAt) >= heartbeatInterval) {
+        session.lastPingAt = now;
+        unawaited(send(entry.key, 'ping', {'t': now.millisecondsSinceEpoch}));
+      }
+    }
+    for (final String id in dead) {
+      _dropSession(id);
+      // Allow the next beacon to dial again right away.
+      _dialAttempts.remove(id);
+    }
+  }
+
   void _expirePeers() {
     final DateTime now = DateTime.now();
     final List<String> lost = [];
@@ -714,6 +768,8 @@ class LanMesh {
   Future<void> stop() async {
     _running = false;
     _presenceTimer?.cancel();
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
     _scanTimer?.cancel();
     // Copy first: closing a channel can make the peer's disconnect handler
     // remove its session from the map while this loop is running.

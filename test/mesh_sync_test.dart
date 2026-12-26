@@ -6,6 +6,7 @@ import 'package:amethystecos/data/models/chat_message.dart';
 import 'package:amethystecos/data/models/ecosystem.dart';
 import 'package:amethystecos/data/models/invitation.dart';
 import 'package:amethystecos/data/net/lan_mesh.dart';
+import 'package:amethystecos/data/net/protocol.dart';
 import 'package:amethystecos/state/ecosystem_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -418,6 +419,18 @@ void main() {
 
       // B sends to C only. C relays the valid message to A, and A must store
       // it with B as the author, not with the relaying peer C.
+      final int sentAt = DateTime.now().millisecondsSinceEpoch;
+      final String originSig = await b.identity!.crypto.sign(
+        Wire.canonicalMessage(
+          messageId: 'msg_relayed_1',
+          ecosystemId: ecosystemId,
+          senderId: bId,
+          seq: 1,
+          sentAt: sentAt,
+          kind: 'text',
+          body: 'relayed through a peer',
+        ),
+      );
       final bool sent = await meshes[bId]!.send(cId, 'msg', {
         'messageId': 'msg_relayed_1',
         'ecosystemId': ecosystemId,
@@ -425,9 +438,11 @@ void main() {
         'senderName': b.deviceName,
         'kind': 'text',
         'body': 'relayed through a peer',
-        'sentAt': DateTime.now().millisecondsSinceEpoch,
+        'sentAt': sentAt,
         'seq': 1,
         'protocolVersion': 1,
+        'originSig': originSig,
+        'senderKey': b.identity!.publicKeyBase64,
       });
       expect(sent, isTrue);
       await waitFor(

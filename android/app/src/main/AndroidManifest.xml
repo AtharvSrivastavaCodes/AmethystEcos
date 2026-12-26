@@ -15,6 +15,13 @@
     <!-- Native notifications on Android 13+. Requested only when the user
          turns notifications on in Settings. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <!-- Optional connected-device foreground service for background local
+         network connectivity. Started only when the user enables background
+         mode in the app. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
     <!-- Android 9 and older need this to write into the public Downloads
          folder. Android 10+ uses MediaStore and needs no permission. -->
     <uses-permission
@@ -57,6 +64,11 @@
                 <data android:mimeType="*/*"/>
             </intent-filter>
         </activity>
+        <!-- Keeps the process alive while the user enabled background mode. -->
+        <service
+            android:name=".BackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"/>
         <!-- Shares downloaded files with the default viewer application. -->
         <provider
             android:name="androidx.core.content.FileProvider"

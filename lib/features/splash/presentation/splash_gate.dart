@@ -7,6 +7,7 @@ import '../../../shared/widgets/amethyst_backdrop.dart';
 import '../../../shared/widgets/glass_panel.dart';
 import '../../../shared/widgets/glow_button.dart';
 import '../../../state/ecosystem_controller.dart';
+import '../../background/presentation/background_preference_page.dart';
 import '../../onboarding/presentation/onboarding_page.dart';
 import '../../shell/presentation/app_shell.dart';
 import 'splash_screen.dart';
@@ -70,6 +71,8 @@ class _SplashGateState extends State<SplashGate> {
               )
             : controller.needsOnboarding
             ? const OnboardingPage(key: ValueKey('onboarding'))
+            : controller.needsBackgroundChoice
+            ? const BackgroundPreferencePage(key: ValueKey('background'))
             : const AppShell(key: ValueKey('shell')),
       ),
     );

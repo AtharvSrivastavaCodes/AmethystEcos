@@ -1,8 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:cryptography/dart.dart' show DartSha256;
+import 'package:cryptography/dart.dart' show DartHashSink, DartSha256;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path_provider/path_provider.dart';
 
@@ -58,6 +59,7 @@ class ReceiveSession {
     required this.expectedSha256,
     required this.partFile,
     required this.written,
+    required this.hashSink,
   });
 
   final String ecosystemId;
@@ -68,6 +70,7 @@ class ReceiveSession {
   int written;
 
   RandomAccessFile? _handle;
+  DartHashSink? hashSink;
   bool get isClosed => _handle == null;
 }
 
@@ -199,6 +202,81 @@ class FileTransferService {
     return ids;
   }
 
+  File _metaFile(String ecosystemId, String fileId) {
+    _checkIds(ecosystemId, fileId);
+    return File(
+      '${_ecosystemDir(sharedRoot, ecosystemId).path}'
+      '${Platform.pathSeparator}$fileId.meta',
+    );
+  }
+
+  /// Remembers a verified SHA-256 next to the shared file so serving or
+  /// resuming the unchanged file does not hash it again (FILE-002).
+  Future<void> rememberFileHash({
+    required String ecosystemId,
+    required String fileId,
+    required int size,
+    required String sha256,
+    required int modifiedMs,
+  }) async {
+    try {
+      await _ecosystemDir(sharedRoot, ecosystemId).create(recursive: true);
+      await _metaFile(ecosystemId, fileId).writeAsString(
+        jsonEncode({'size': size, 'sha256': sha256, 'mtime': modifiedMs}),
+      );
+    } on Object {
+      // Metadata is a cache; a missing sidecar only costs a future rehash.
+    }
+  }
+
+  /// Returns the cached hash only when the file size and modification time
+  /// still match the values recorded after verification.
+  Future<String?> cachedFileHash(String ecosystemId, String fileId) async {
+    try {
+      final File meta = _metaFile(ecosystemId, fileId);
+      if (!await meta.exists()) return null;
+      final Object? decoded = jsonDecode(await meta.readAsString());
+      if (decoded is! Map) return null;
+      final Object? size = decoded['size'];
+      final Object? sha = decoded['sha256'];
+      final Object? mtime = decoded['mtime'];
+      if (size is! int || sha is! String || mtime is! int) return null;
+      final File file = sharedFile(ecosystemId, fileId);
+      final FileStat stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file) return null;
+      if (stat.size != size) return null;
+      if (stat.modified.millisecondsSinceEpoch != mtime) return null;
+      return sha;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Reuses trusted stored metadata when the file is unchanged, otherwise
+  /// hashes it once and stores the result.
+  Future<String> cachedOrComputeHash({
+    required String ecosystemId,
+    required String fileId,
+    required File file,
+  }) async {
+    final String? cached = await cachedFileHash(ecosystemId, fileId);
+    if (cached != null) return cached;
+    final String sha = await sha256File(file);
+    try {
+      final FileStat stat = await file.stat();
+      await rememberFileHash(
+        ecosystemId: ecosystemId,
+        fileId: fileId,
+        size: stat.size,
+        sha256: sha,
+        modifiedMs: stat.modified.millisecondsSinceEpoch,
+      );
+    } on Object {
+      // Hashing still succeeded; caching is optional.
+    }
+    return sha;
+  }
+
   File _partFile(String ecosystemId, String fileId) {
     _checkIds(ecosystemId, fileId);
     return File(
@@ -293,10 +371,12 @@ class FileTransferService {
     await transferRoot.create(recursive: true);
     final File part = _partFile(ecosystemId, fileId);
     final IOSink out = part.openWrite();
+    final DartHashSink sink = const DartSha256().newHashSink();
     int copied = 0;
     try {
       await for (final List<int> chunk in source.openRead()) {
         out.add(chunk);
+        sink.add(chunk);
         copied += chunk.length;
         onProgress?.call(copied);
       }
@@ -317,13 +397,26 @@ class FileTransferService {
         'The file changed while it was being copied. Try again.',
       );
     }
-    // Hash off the UI isolate after the copy finishes.
-    final String sha256 = await sha256File(part);
+    // SHA-256 was computed incrementally while copying; no second read pass.
+    sink.close();
+    final sha256 = _hex((await sink.hash()).bytes);
     final Directory dir = _ecosystemDir(sharedRoot, ecosystemId);
     await dir.create(recursive: true);
     final File destination = sharedFile(ecosystemId, fileId);
     if (await destination.exists()) await destination.delete();
     await part.rename(destination.path);
+    try {
+      final FileStat stat = await destination.stat();
+      await rememberFileHash(
+        ecosystemId: ecosystemId,
+        fileId: fileId,
+        size: stat.size,
+        sha256: sha256,
+        modifiedMs: stat.modified.millisecondsSinceEpoch,
+      );
+    } on Object {
+      // Metadata is optional; the import result already has the hash.
+    }
     return StoredFile(
       fileId: fileId,
       name: name,
@@ -372,6 +465,14 @@ class FileTransferService {
         'The partial download does not match the resume position.',
       );
     }
+    // Feed the incremental hash with any resumed bytes first, then with each
+    // incoming chunk, so completion does not need a full extra read pass.
+    final DartHashSink sink = const DartSha256().newHashSink();
+    if (offset > 0) {
+      await for (final List<int> chunk in part.openRead()) {
+        sink.add(chunk);
+      }
+    }
     final RandomAccessFile handle = await part.open(
       mode: offset > 0 ? FileMode.append : FileMode.write,
     );
@@ -382,6 +483,7 @@ class FileTransferService {
       expectedSha256: attachment.sha256,
       partFile: part,
       written: offset,
+      hashSink: sink,
     );
     session._handle = handle;
     return session;
@@ -405,6 +507,7 @@ class FileTransferService {
       );
     }
     await handle.writeFrom(bytes);
+    session.hashSink?.add(bytes);
     session.written += bytes.length;
   }
 
@@ -428,7 +531,15 @@ class FileTransferService {
         'The received file is incomplete or has the wrong size.',
       );
     }
-    final String actualHash = await sha256File(part);
+    final DartHashSink? sink = session.hashSink;
+    session.hashSink = null;
+    String actualHash;
+    if (sink != null) {
+      sink.close();
+      actualHash = _hex((await sink.hash()).bytes);
+    } else {
+      actualHash = await sha256File(part);
+    }
     if (actualHash != session.expectedSha256) {
       await _deleteQuietly(part);
       throw const FileTransferException(
@@ -440,6 +551,18 @@ class FileTransferService {
     final File destination = sharedFile(session.ecosystemId, session.fileId);
     if (await destination.exists()) await destination.delete();
     final File stored = await part.rename(destination.path);
+    try {
+      final FileStat stat = await stored.stat();
+      await rememberFileHash(
+        ecosystemId: session.ecosystemId,
+        fileId: session.fileId,
+        size: stat.size,
+        sha256: actualHash,
+        modifiedMs: stat.modified.millisecondsSinceEpoch,
+      );
+    } on Object {
+      // Metadata is optional; verification already succeeded.
+    }
     return StoredFile(
       fileId: session.fileId,
       name: sanitizeFileName(name),
@@ -457,6 +580,7 @@ class FileTransferService {
   }) async {
     final RandomAccessFile? handle = session._handle;
     session._handle = null;
+    session.hashSink = null;
     if (handle != null) {
       try {
         await handle.close();

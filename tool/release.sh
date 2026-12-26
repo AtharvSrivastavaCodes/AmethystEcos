@@ -31,6 +31,17 @@ build_android() {
     echo "ANDROID_HOME / ANDROID_SDK_ROOT is not set; skipping Android APK." >&2
     return 0
   fi
+  if [[ ! -f "$ROOT/android/key.properties" ]]; then
+    echo "Release signing is not configured: missing android/key.properties." >&2
+    echo "Create it with storeFile, storePassword, keyAlias and keyPassword." >&2
+    return 1
+  fi
+  local key_store
+  key_store="$(sed -n 's/^storeFile[[:space:]]*=[[:space:]]*//p' "$ROOT/android/key.properties" | tr -d '\r')"
+  if [[ -z "$key_store" || ! -f "$ROOT/android/app/$key_store" ]]; then
+    echo "Release keystore not found: $key_store" >&2
+    return 1
+  fi
   flutter build apk --release
   local apk="$ROOT/build/app/outputs/flutter-apk/app-release.apk"
   if [[ ! -f "$apk" ]]; then

@@ -80,6 +80,39 @@ class _MemoryAppRepository implements AppRepository {
   }
 
   @override
+  Future<ChatMessage?> loadMessage(
+    String ecosystemId,
+    String messageId, {
+    required String mineDeviceId,
+  }) async {
+    final ChatMessage? message = _messages[messageId];
+    if (message == null || message.ecosystemId != ecosystemId) return null;
+    return _withMine(message, mineDeviceId);
+  }
+
+  @override
+  Future<List<ChatMessage>> loadUnreadIncoming(
+    String ecosystemId,
+    String localDeviceId,
+  ) async {
+    return [
+      for (final ChatMessage message in _forEcosystem(ecosystemId))
+        if (message.senderId != localDeviceId &&
+            !message.readBy.contains(localDeviceId))
+          _withMine(message, localDeviceId),
+    ];
+  }
+
+  @override
+  Future<int> unreadCount(String ecosystemId, String localDeviceId) async {
+    final List<ChatMessage> unread = await loadUnreadIncoming(
+      ecosystemId,
+      localDeviceId,
+    );
+    return unread.length;
+  }
+
+  @override
   Future<void> updateMessageStatus(
     String ecosystemId,
     String messageId,
@@ -202,6 +235,16 @@ class _MemoryAppRepository implements AppRepository {
 
   @override
   Future<void> deleteMessages(String ecosystemId) async {
+    _messages.removeWhere(
+      (_, ChatMessage message) => message.ecosystemId == ecosystemId,
+    );
+    _syncCursors.remove(ecosystemId);
+  }
+
+  @override
+  Future<void> removeEcosystemAtomically(String ecosystemId) async {
+    _ecosystems.removeWhere((Ecosystem e) => e.id == ecosystemId);
+    _invitations.removeWhere((Invitation i) => i.ecosystemId == ecosystemId);
     _messages.removeWhere(
       (_, ChatMessage message) => message.ecosystemId == ecosystemId,
     );

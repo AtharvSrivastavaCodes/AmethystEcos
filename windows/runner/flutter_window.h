@@ -15,7 +15,10 @@ class NotificationTray;
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project);
+  // When |start_hidden| is true (automatic startup), the window stays hidden
+  // in the tray and the engine runs in the background.
+  explicit FlutterWindow(const flutter::DartProject& project,
+                         bool start_hidden = false);
   virtual ~FlutterWindow();
 
  protected:
@@ -28,6 +31,15 @@ class FlutterWindow : public Win32Window {
  private:
   // The project to run.
   flutter::DartProject project_;
+
+  // Starts minimised to the tray when launched by automatic startup.
+  bool start_hidden_ = false;
+
+  // True after the tray Exit action starts the Dart flush handshake.
+  bool exit_requested_ = false;
+
+  // True after the tray Exit action so WM_CLOSE really destroys the window.
+  bool exiting_ = false;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;

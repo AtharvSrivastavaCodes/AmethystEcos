@@ -65,6 +65,22 @@ abstract interface class AppRepository {
 
   Future<bool> containsMessage(String ecosystemId, String messageId);
 
+  /// Loads one stored message by ID, or null when it is not in [ecosystemId].
+  Future<ChatMessage?> loadMessage(
+    String ecosystemId,
+    String messageId, {
+    required String mineDeviceId,
+  });
+
+  /// Incoming messages that [localDeviceId] has not read yet, oldest first.
+  Future<List<ChatMessage>> loadUnreadIncoming(
+    String ecosystemId,
+    String localDeviceId,
+  );
+
+  /// Number of stored incoming messages not yet read by [localDeviceId].
+  Future<int> unreadCount(String ecosystemId, String localDeviceId);
+
   Future<void> updateMessageStatus(
     String ecosystemId,
     String messageId,
@@ -113,6 +129,13 @@ abstract interface class AppRepository {
   });
 
   Future<void> deleteMessages(String ecosystemId);
+
+  /// Removes an ecosystem and all of its stored rows in one transaction.
+  ///
+  /// Used when the user leaves or deletes an ecosystem so a crash can never
+  /// leave an ecosystem row without its history, or history without its
+  /// ecosystem.
+  Future<void> removeEcosystemAtomically(String ecosystemId);
 
   Future<Map<String, int>> loadSyncCursors(String ecosystemId);
 

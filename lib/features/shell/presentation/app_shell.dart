@@ -127,7 +127,8 @@ class _AppShellState extends State<AppShell> {
       _select(1);
       return;
     }
-    if (target == NotificationTarget.downloads.name) {
+    if (target == NotificationTarget.downloads.name ||
+        target == NotificationTarget.ecosystems.name) {
       _select(0);
       return;
     }

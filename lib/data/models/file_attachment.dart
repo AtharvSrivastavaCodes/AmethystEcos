@@ -2,8 +2,17 @@ import 'package:flutter/foundation.dart';
 
 /// Limits and wire constants for ecosystem file sharing.
 abstract final class FileLimits {
-  /// One base64 chunk must stay well below the 512 KiB signed-frame limit.
-  static const int chunkBytes = 48 * 1024;
+  /// Raw chunk size. 192 KiB becomes ~256 KiB after base64, and ~342 KiB
+  /// after the encrypted envelope's base64, still inside the 512 KiB signed
+  /// frame limit with room for JSON fields and the signature.
+  static const int chunkBytes = 192 * 1024;
+
+  /// Bounded pipeline window: this many chunks may be sent before waiting
+  /// for one cumulative acknowledgement.
+  static const int windowChunks = 4;
+
+  /// The receiver sends one cumulative acknowledgement per this many chunks.
+  static const int ackEvery = 4;
 
   /// Files larger than this are refused before any transfer starts.
   static const int maxFileBytes = 1024 * 1024 * 1024; // 1 GiB
